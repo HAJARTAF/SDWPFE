@@ -1,0 +1,13 @@
+export { StudentHome } from "./StudentHome";
+export { StudentCalendar } from "./StudentCalendar";
+export { StudentTimetable } from "./StudentTimetable";
+export { StudentAnnouncements } from "./StudentAnnouncements";
+export { StudentEducationBanner } from "./StudentEducationBanner";
+export { StudentAssignments } from "./StudentAssignments";
+export { StudentExams } from "./StudentExams";
+export { StudentGrades } from "./StudentGrades";
+export { StudentAttendance } from "./StudentAttendance";
+export { StudentDocuments } from "./StudentDocuments";
+export { StudentNotifications } from "./StudentNotifications";
+export { StudentNotificationsDropdown } from "./StudentNotificationsDropdown";
+export { StudentFamily } from "./StudentFamily";

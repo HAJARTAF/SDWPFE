@@ -1,0 +1,11 @@
+export { DesignFoundationSection, isDesignFoundationView } from "./DesignFoundationSection";
+export { DesignDashboard } from "./DesignDashboard";
+export { DesignProjects } from "./DesignProjects";
+export { DesignProjectDetail } from "./DesignProjectDetail";
+export { DesignTasks } from "./DesignTasks";
+export { DesignWorkflow } from "./DesignWorkflow";
+export { DesignApprovals } from "./DesignApprovals";
+export { DesignFiles } from "./DesignFiles";
+export { DesignAnalytics } from "./DesignAnalytics";
+export { DesignNotifications } from "./DesignNotifications";
+export { DesignComments } from "./DesignComments";

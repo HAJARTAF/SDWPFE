@@ -1,0 +1,9 @@
+export { ParentHome } from "./ParentHome";
+export { ParentGrades } from "./ParentGrades";
+export { ParentAssignments } from "./ParentAssignments";
+export { ParentExams } from "./ParentExams";
+export { ParentAttendance } from "./ParentAttendance";
+export { ParentCalendar } from "./ParentCalendar";
+export { ParentAnnouncements } from "./ParentAnnouncements";
+export { ParentNotifications } from "./ParentNotifications";
+export { ParentChildSelector } from "./ParentChildSelector";

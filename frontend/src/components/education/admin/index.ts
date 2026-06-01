@@ -1,0 +1,17 @@
+export { AdminHome } from "./AdminHome";
+export { AdminGradesGroups } from "./AdminGradesGroups";
+export { AdminGroupDashboard } from "./AdminGroupDashboard";
+export { AdminStudents, AdminProfessors } from "./AdminPeopleTable";
+export { AdminParents } from "./AdminParents";
+export { AdminAttendanceGrades } from "./AdminAttendanceGrades";
+export { AdminExamsByGroup } from "./AdminExamsByGroup";
+export { AdminRequests } from "./AdminRequests";
+export { AdminExamsGrades } from "./AdminExamsGrades";
+export { AdminAnalytics } from "./AdminAnalytics";
+export { AdminAnnouncements } from "./AdminAnnouncements";
+export { AdminCalendar } from "./AdminCalendar";
+export { AdminTimetableEditor } from "./AdminTimetableEditor";
+export { AdminTimetableHub } from "./AdminTimetableHub";
+export { AdminTeacherTimetableEditor } from "./AdminTeacherTimetableEditor";
+export { AdminGradeValidation } from "./AdminGradeValidation";
+export { AdminWorkspaceSelector } from "./AdminWorkspaceSelector";

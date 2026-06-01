@@ -1,0 +1,17 @@
+{
+  "name": "sector-sync-suite",
+  "private": true,
+  "description": "Sector Sync Suite — full-stack monorepo scripts",
+  "scripts": {
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "db:logs": "docker compose logs -f db",
+    "install:all": "npm install --prefix backend && npm install --prefix frontend",
+    "seed": "node backend/scripts/seed-demo.mjs",
+    "purge:education-demo": "node backend/scripts/purge-education-demo.mjs",
+    "verify": "node backend/scripts/verify-connectivity.mjs",
+    "dev:api": "npm run dev --prefix backend",
+    "dev:web": "npm run dev --prefix frontend",
+    "smoke": "node backend/scripts/smoke.mjs"
+  }
+}

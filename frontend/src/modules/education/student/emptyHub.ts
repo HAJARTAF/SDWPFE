@@ -1,0 +1,55 @@
+import type { StudentEducationHub } from "./types";
+
+/** Empty hub when API is unavailable — never pretend to be live academic data. */
+export const EMPTY_STUDENT_HUB: StudentEducationHub = {
+  meta: { dataSource: "empty", hasOfficialTimetable: false },
+  stats: {
+    pendingAssignments: 0,
+    upcomingExams: 0,
+    weightedAverage: null,
+    gpa: null,
+    attendanceRate: null,
+    unreadNotifications: 0,
+  },
+  timetable: {
+    className: "Your class",
+    slots: [],
+    todayClasses: [],
+    upcomingSessions: [],
+    upcomingChanges: [],
+    legend: [],
+  },
+  documentCenter: {
+    documents: [],
+    recent: [],
+    subjects: [],
+    byCategory: {},
+    categoryLabels: {},
+  },
+  announcements: [],
+  professors: [],
+  family: { parents: [], parentCount: 0 },
+  assignments: [],
+  exams: [],
+  completedExams: [],
+  grades: [],
+  gradeSummary: {
+    weightedAverage: null,
+    semesterAverage: null,
+    yearlyAverage: null,
+    gpa: null,
+    bySubject: [],
+  },
+  recentGrades: [],
+  events: [],
+  attendance: {
+    records: [],
+    summary: { rate: 0, total: 0, present: 0, absences: 0, late: 0, excused: 0 },
+    byCourse: [],
+  },
+  documents: [],
+  notifications: [],
+  upcomingExams: [],
+  upcomingEvents: [],
+  recentAssignments: [],
+};
