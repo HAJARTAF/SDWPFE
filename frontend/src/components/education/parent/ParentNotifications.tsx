@@ -119,7 +119,7 @@ export function ParentNotifications({
             params={{ sector }}
             search={{ view: "messages", ws: workspaceId }}
           >
-            Open teacher messaging
+            Message a teacher
           </Link>
         </Button>
       </Panel>

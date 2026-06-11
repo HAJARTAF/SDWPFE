@@ -8,6 +8,7 @@ import {
   getAdminHierarchy,
   createGradeLevel,
   createGroup,
+  deleteGroup,
   getGroupDetail,
   assignGroupMember,
   listAdminStudents,
@@ -28,6 +29,7 @@ import {
   getAttendanceWeekly,
   getExamsGrouped,
   createAdminExam,
+  patchAdminExam,
   deleteAdminExam,
   listAdminRequests,
   reviewAdminRequest,
@@ -42,7 +44,11 @@ import {
   updateGroup,
   transferStudent,
   listPendingGrades,
+  exportAdminGradesExcel,
+  previewImportAdminGrades,
+  applyImportAdminGrades,
 } from "../controllers/adminEducationController.js";
+import { gradeExcelUpload } from "../middleware/gradeExcelUpload.js";
 
 const router = Router({ mergeParams: true });
 
@@ -54,6 +60,7 @@ router.post("/grades", asyncHandler(createGradeLevel));
 router.post("/groups", asyncHandler(createGroup));
 router.get("/groups/:groupId", asyncHandler(getGroupDetail));
 router.patch("/groups/:groupId", asyncHandler(updateGroup));
+router.delete("/groups/:groupId", asyncHandler(deleteGroup));
 router.patch("/groups/:groupId/schedule", asyncHandler(updateGroupSchedule));
 router.post("/groups/:groupId/members", asyncHandler(assignGroupMember));
 router.get("/timetable", asyncHandler(getAdminTimetable));
@@ -72,6 +79,7 @@ router.get("/attendance/weekly", asyncHandler(getAttendanceWeekly));
 router.get("/exams", asyncHandler(getAdminExams));
 router.get("/exams/grouped", asyncHandler(getExamsGrouped));
 router.post("/exams", asyncHandler(createAdminExam));
+router.patch("/exams/:examId", asyncHandler(patchAdminExam));
 router.delete("/exams/:examId", asyncHandler(deleteAdminExam));
 router.post("/people", asyncHandler(createEducationPerson));
 router.patch("/people/:userId/password", asyncHandler(resetEducationPersonPassword));
@@ -81,6 +89,13 @@ router.delete("/parents/:relationId", asyncHandler(deleteParentLink));
 router.get("/requests", asyncHandler(listAdminRequests));
 router.patch("/requests/:id", asyncHandler(reviewAdminRequest));
 router.get("/grades/pending", asyncHandler(listPendingGrades));
+router.get("/grades/export", asyncHandler(exportAdminGradesExcel));
+router.post(
+  "/grades/import/preview",
+  gradeExcelUpload.single("file"),
+  asyncHandler(previewImportAdminGrades),
+);
+router.post("/grades/import/apply", asyncHandler(applyImportAdminGrades));
 router.patch("/grades/:gradeId/validate", asyncHandler(validateAdminGrade));
 router.get("/analytics", asyncHandler(getAdminAnalytics));
 router.post("/announcements", asyncHandler(createAdminAnnouncement));

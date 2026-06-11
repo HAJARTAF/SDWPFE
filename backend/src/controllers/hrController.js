@@ -1,4 +1,5 @@
 import * as hrService from "../services/hrService.js";
+import { searchHrWorkspace } from "../services/hrSearchService.js";
 import { assertHrTenant } from "../middleware/hrMiddleware.js";
 
 function withHr(handler) {
@@ -17,6 +18,7 @@ export const updateEmployee = withHr(async (req) => ({
   employee: await hrService.updateEmployee(req),
 }));
 export const deleteEmployee = withHr((req) => hrService.deleteEmployee(req));
+export const getEmployeeHistory = withHr((req) => hrService.getEmployeeHistory(req));
 export const getMyProfile = withHr(async (req) => ({
   employee: await hrService.getMyEmployeeProfile(req),
 }));
@@ -49,6 +51,10 @@ export const listRecruitments = withHr(async (req) => ({
 export const createRecruitment = withHr(async (req) => ({
   recruitment: await hrService.createRecruitment(req),
 }));
+export const updateRecruitment = withHr(async (req) => ({
+  recruitment: await hrService.updateRecruitment(req),
+}));
+export const deleteRecruitment = withHr((req) => hrService.deleteRecruitment(req));
 export const listCandidates = withHr(async (req) => ({
   candidates: await hrService.listCandidates(req),
 }));
@@ -79,6 +85,7 @@ export const createAnnouncement = withHr(async (req) => ({
   announcement: await hrService.createAnnouncement(req),
 }));
 export const listMeetings = withHr(async (req) => ({ meetings: await hrService.listMeetings(req) }));
+export const getMeeting = withHr(async (req) => ({ meeting: await hrService.getMeeting(req) }));
 export const createMeeting = withHr(async (req) => ({ meeting: await hrService.createMeeting(req) }));
 export const listDepartments = withHr(async (req) => ({
   departments: await hrService.listDepartments(req),
@@ -89,8 +96,9 @@ export const createDepartment = withHr(async (req) => ({
 export const listNotifications = withHr(async (req) => ({
   notifications: await hrService.listNotifications(req),
 }));
+export const getNotificationDetail = withHr(async (req) => hrService.getNotificationDetail(req));
 export const markNotificationsRead = withHr((req) => hrService.markNotificationsRead(req));
-export const getAnalytics = withHr((req) => hrService.getAnalytics(req));
+export const searchHr = withHr((req) => searchHrWorkspace(req));
 export const listAuditEvents = withHr(async (req) => ({
   events: await hrService.listAuditEvents(req),
 }));

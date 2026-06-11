@@ -78,7 +78,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       {
         name: "description",
         content:
-          "Multi-tenant SaaS workspace adapted to your sector: Education, Design, HR, Architecture, Startup, or Custom.",
+          "Multi-tenant SaaS workspace adapted to your sector: Education, HR, Startup, or Custom.",
       },
       { property: "og:title", content: "SDW — Smart Digital Workspace" },
       {
@@ -122,7 +122,19 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <Outlet />
-        <Toaster richColors position="top-right" closeButton />
+        <Toaster
+          richColors
+          position="top-right"
+          closeButton
+          duration={4500}
+          visibleToasts={3}
+          expand={false}
+          toastOptions={{
+            classNames: {
+              toast: "font-sans",
+            },
+          }}
+        />
       </AuthProvider>
     </QueryClientProvider>
   );

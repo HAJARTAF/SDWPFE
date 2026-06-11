@@ -192,7 +192,9 @@ export function CustomWidgets({
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">All widget types are on your dashboard.</p>
+              <p className="text-sm text-muted-foreground">
+                All widget types are on your dashboard.
+              </p>
             )}
           </div>
         ) : null}

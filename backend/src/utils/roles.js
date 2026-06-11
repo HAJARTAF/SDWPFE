@@ -31,12 +31,10 @@ export const SECTORS = Object.freeze([
   "custom",
 ]);
 
-/** Legacy tenant sectors still stored in MongoDB map to Custom Workspace. */
+/** Unknown or retired tenant sectors map to Custom Workspace. */
 export function normalizeSector(sector) {
-  if (sector === "architecture" || sector === "engineering" || sector === "design") {
-    return "custom";
-  }
-  return sector;
+  if (sector && SECTORS.includes(sector)) return sector;
+  return "custom";
 }
 
 export function serializeTenant(tenant) {

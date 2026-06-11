@@ -38,7 +38,11 @@ export function CustomProjectDetail({
     return (
       <p className="text-sm text-muted-foreground">
         Select a project from{" "}
-        <Link to="/dashboard/$sector" params={{ sector }} search={{ view: "projects", ws: workspaceId }}>
+        <Link
+          to="/dashboard/$sector"
+          params={{ sector }}
+          search={{ view: "projects", ws: workspaceId }}
+        >
           Projects
         </Link>
         .
@@ -93,7 +97,9 @@ export function CustomProjectDetail({
           <Panel title="Files" subtitle={`${documents.length} uploaded`}>
             <p className="text-sm">{pendingApprovals.length} pending approvals</p>
           </Panel>
-          <Panel title="Resources" subtitle={`${resources.length} links`} />
+          <Panel title="Resources" subtitle={`${resources.length} links`}>
+            <p className="text-sm text-muted-foreground">Linked files and references.</p>
+          </Panel>
         </div>
       ) : null}
 
@@ -101,7 +107,10 @@ export function CustomProjectDetail({
         <Panel title="Tasks">
           <ul className="space-y-2">
             {tasks.map((t) => (
-              <li key={t.id} className="flex items-center justify-between rounded border px-3 py-2 text-sm">
+              <li
+                key={t.id}
+                className="flex items-center justify-between rounded border px-3 py-2 text-sm"
+              >
                 <span>{t.title}</span>
                 <Badge variant="secondary" className="capitalize">
                   {t.status?.replace("_", " ")}
@@ -116,7 +125,10 @@ export function CustomProjectDetail({
         <Panel title="Files">
           <ul className="space-y-2">
             {documents.map((d) => (
-              <li key={d.id} className="flex items-center justify-between rounded border px-3 py-2 text-sm">
+              <li
+                key={d.id}
+                className="flex items-center justify-between rounded border px-3 py-2 text-sm"
+              >
                 <span>{d.name}</span>
                 <div className="flex items-center gap-2">
                   {d.approvalStatus && d.approvalStatus !== "none" ? (
@@ -159,7 +171,12 @@ export function CustomProjectDetail({
           <ul className="space-y-2">
             {resources.map((r) => (
               <li key={r.id} className="flex justify-between rounded border px-3 py-2 text-sm">
-                <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                <a
+                  href={r.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary hover:underline"
+                >
                   {r.title}
                 </a>
                 <span className="text-xs capitalize text-muted-foreground">{r.type}</span>
@@ -175,7 +192,9 @@ export function CustomProjectDetail({
             {activities.map((a) => (
               <li key={a.id} className="rounded border px-3 py-2 text-sm">
                 <p className="font-medium">{a.title}</p>
-                <p className="text-xs text-muted-foreground capitalize">{a.type.replace(/_/g, " ")}</p>
+                <p className="text-xs text-muted-foreground capitalize">
+                  {a.type.replace(/_/g, " ")}
+                </p>
               </li>
             ))}
           </ul>

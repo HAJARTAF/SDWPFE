@@ -73,7 +73,7 @@ export function StartupFunding({
   persona: StartupPersona;
   onHubRefresh?: () => Promise<void>;
 }) {
-  const canManageFunding = persona === "product_manager";
+  const canManageFunding = persona === "admin_tenant" || persona === "team_leader";
   const readOnlyView = !canManageFunding;
   const [projects, setProjects] = useState<StartupProject[]>(hub.projects);
   const [financeKpis, setFinanceKpis] = useState<StartupKpi[]>(hub.funding.runwayKpis);
@@ -134,21 +134,27 @@ export function StartupFunding({
     () =>
       [...financeKpis]
         .filter((k) => k.metricType === "runway")
-        .sort((a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime()),
+        .sort(
+          (a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime(),
+        ),
     [financeKpis],
   );
   const investments = useMemo(
     () =>
       [...financeKpis]
         .filter((k) => k.metricType === "investment")
-        .sort((a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime()),
+        .sort(
+          (a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime(),
+        ),
     [financeKpis],
   );
   const expenses = useMemo(
     () =>
       [...financeKpis]
         .filter((k) => k.metricType === "expense")
-        .sort((a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime()),
+        .sort(
+          (a, b) => new Date(b.generatedAt ?? 0).getTime() - new Date(a.generatedAt ?? 0).getTime(),
+        ),
     [financeKpis],
   );
 
@@ -157,9 +163,7 @@ export function StartupFunding({
   const totalExpenses = expenses.reduce((s, k) => s + k.metricValue, 0);
   const remainingBudget = Math.max(0, totals.estimatedBudget - totals.actualCost);
 
-  const pmOptions = members.filter((m) =>
-    ["manager", "admin", "owner"].includes(m.workspaceRole),
-  );
+  const pmOptions = members.filter((m) => ["manager", "admin", "owner"].includes(m.workspaceRole));
 
   function openProjectEdit(p: StartupProject) {
     setEditProjectId(p.id);
@@ -339,7 +343,11 @@ export function StartupFunding({
         <StartupStatCard
           label="Runway (months)"
           value={latestRunway ? String(latestRunway.metricValue) : "—"}
-          hint={latestRunway?.generatedAt ? `Updated ${new Date(latestRunway.generatedAt).toLocaleDateString()}` : "Not recorded yet"}
+          hint={
+            latestRunway?.generatedAt
+              ? `Updated ${new Date(latestRunway.generatedAt).toLocaleDateString()}`
+              : "Not recorded yet"
+          }
         />
       </div>
 
@@ -480,7 +488,13 @@ export function StartupFunding({
                 value={expProjectId}
                 onChange={setExpProjectId}
               />
-              <Button type="submit" size="sm" disabled={saving} variant="secondary" className="gap-1">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={saving}
+                variant="secondary"
+                className="gap-1"
+              >
                 <TrendingDown className="h-3.5 w-3.5" />
                 Record expense
               </Button>
@@ -508,9 +522,7 @@ export function StartupFunding({
                     <div>
                       <p className="font-medium text-sm">{p.title}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        {p.productManager?.name
-                          ? `PM: ${p.productManager.name}`
-                          : "No PM assigned"}
+                        {p.productManager?.name ? `PM: ${p.productManager.name}` : "No PM assigned"}
                         {" · "}
                         {p.category ?? "product"} · {p.status ?? "planning"}
                       </p>
@@ -527,7 +539,11 @@ export function StartupFunding({
                     <div className="h-1.5 rounded-full bg-muted overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all ${
-                          utilization >= 90 ? "bg-destructive" : utilization >= 70 ? "bg-amber-500" : "bg-primary"
+                          utilization >= 90
+                            ? "bg-destructive"
+                            : utilization >= 70
+                              ? "bg-amber-500"
+                              : "bg-primary"
                         }`}
                         style={{ width: `${utilization}%` }}
                       />
@@ -546,7 +562,10 @@ export function StartupFunding({
                     </Button>
                   ) : null}
                   {canManageFunding && isEditing ? (
-                    <form onSubmit={saveProjectFinancials} className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-border/50">
+                    <form
+                      onSubmit={saveProjectFinancials}
+                      className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-border/50"
+                    >
                       <div className="space-y-1">
                         <Label>Estimated budget ($)</Label>
                         <Input
@@ -598,13 +617,18 @@ export function StartupFunding({
                             setProjectForm((f) => ({ ...f, category: e.target.value }))
                           }
                         >
-                          {["product", "feature", "platform", "infrastructure", "growth", "other"].map(
-                            (c) => (
-                              <option key={c} value={c}>
-                                {c}
-                              </option>
-                            ),
-                          )}
+                          {[
+                            "product",
+                            "feature",
+                            "platform",
+                            "infrastructure",
+                            "growth",
+                            "other",
+                          ].map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div className="space-y-1 sm:col-span-2">
@@ -660,8 +684,14 @@ export function StartupFunding({
             return (
               <>
                 {investor ? <span>Source: {investor}</span> : null}
-                {round ? <Badge variant="outline" className="text-[10px]">{round}</Badge> : null}
-                {notes ? <p className="text-xs text-muted-foreground col-span-full">{notes}</p> : null}
+                {round ? (
+                  <Badge variant="outline" className="text-[10px]">
+                    {round}
+                  </Badge>
+                ) : null}
+                {notes ? (
+                  <p className="text-xs text-muted-foreground col-span-full">{notes}</p>
+                ) : null}
               </>
             );
           }}
@@ -679,8 +709,14 @@ export function StartupFunding({
             const { category, notes } = kpiMeta(k);
             return (
               <>
-                {category ? <Badge variant="secondary" className="text-[10px]">{category}</Badge> : null}
-                {notes ? <p className="text-xs text-muted-foreground col-span-full">{notes}</p> : null}
+                {category ? (
+                  <Badge variant="secondary" className="text-[10px]">
+                    {category}
+                  </Badge>
+                ) : null}
+                {notes ? (
+                  <p className="text-xs text-muted-foreground col-span-full">{notes}</p>
+                ) : null}
               </>
             );
           }}

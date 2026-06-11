@@ -57,9 +57,6 @@ export async function register(req, res) {
     throw ApiError.badRequest("Missing required fields", { missing });
   }
 
-  if (sector === "architecture") {
-    throw ApiError.badRequest("The Architecture sector is no longer available. Choose Custom Workspace instead.");
-  }
   if (!SECTORS.includes(sector)) {
     throw ApiError.badRequest(`Invalid sector. Must be one of: ${SECTORS.join(", ")}`);
   }

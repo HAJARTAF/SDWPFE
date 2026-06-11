@@ -16,7 +16,7 @@ import {
 import { api, ApiClientError, type AdminTeacherRow, type WorkspaceRole } from "@/lib/api";
 import { invalidateEducationHubs } from "@/modules/education/educationSync";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
+import { formatErrorMessage, notify } from "@/lib/feedback";
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
 
@@ -36,6 +36,27 @@ type ManageableRow = {
 };
 
 type GroupOption = { id: string; name: string };
+
+function normalizeIds(ids: Array<string | number | { toString(): string }> | undefined): string[] {
+  return [...new Set((ids ?? []).map((id) => String(id)).filter(Boolean))];
+}
+
+function isSameId(a: string, b: string) {
+  return String(a) === String(b);
+}
+
+function filterAssignableGroupIds(ids: string[], options: GroupOption[]) {
+  const known = new Set(options.map((g) => String(g.id)));
+  return normalizeIds(ids).filter((id) => known.has(id));
+}
+
+function selectedGroupNames(ids: string[], options: GroupOption[]) {
+  return options.filter((g) => ids.some((id) => isSameId(id, g.id))).map((g) => g.name);
+}
+
+function asTeacherRow(row: ManageableRow): AdminTeacherRow {
+  return row as unknown as AdminTeacherRow;
+}
 
 function flattenGroups(hierarchy: {
   grades: Array<{ id: string; name: string; groups: GroupOption[] }>;
@@ -77,6 +98,7 @@ export function AdminPeopleTable<T extends ManageableRow>({
   const [addOpen, setAddOpen] = useState(false);
   const [role, setRole] = useState<WorkspaceRole>(defaultRole);
   const [courses, setCourses] = useState("");
+  const [editGroupIds, setEditGroupIds] = useState<string[]>([]);
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -125,6 +147,13 @@ export function AdminPeopleTable<T extends ManageableRow>({
     }
   }, [addOpen, defaultRole]);
 
+  useEffect(() => {
+    if (!editRow || groups.length === 0) return;
+    const teacherRow = editRow as unknown as AdminTeacherRow;
+    const fromRow = normalizeIds(teacherRow.assignedGroupIds ?? teacherRow.workspaceIds ?? []);
+    setEditGroupIds(filterAssignableGroupIds(fromRow, groups));
+  }, [editRow, groups]);
+
   function toggleGroup(groupId: string) {
     setAddForm((f) => {
       if (!isMultiClassRole) {
@@ -135,6 +164,16 @@ export function AdminPeopleTable<T extends ManageableRow>({
         ...f,
         groupIds: has ? f.groupIds.filter((id) => id !== groupId) : [...f.groupIds, groupId],
       };
+    });
+  }
+
+  function toggleEditGroup(groupId: string) {
+    const id = String(groupId);
+    setEditGroupIds((current) => {
+      if (role !== "teacher") return [id];
+      return current.some((currentId) => isSameId(currentId, id))
+        ? current.filter((currentId) => !isSameId(currentId, id))
+        : [...current, id];
     });
   }
 
@@ -161,12 +200,25 @@ export function AdminPeopleTable<T extends ManageableRow>({
 
   async function saveEdit() {
     if (!workspaceId || !editRow?.userId) return;
-    const wsIds = (editRow as AdminTeacherRow).workspaceIds?.length
-      ? (editRow as AdminTeacherRow).workspaceIds!
-      : editRow.workspaceId
-        ? [editRow.workspaceId]
-        : [];
-    if (!wsIds.length) return;
+    const wsIds = editGroupIds.length
+      ? normalizeIds(editGroupIds)
+      : asTeacherRow(editRow).workspaceIds?.length
+        ? normalizeIds(asTeacherRow(editRow).workspaceIds)
+        : editRow.workspaceId
+          ? normalizeIds([editRow.workspaceId])
+          : [];
+    if (!wsIds.length) {
+      notify.warning("Select at least one class or group for this professor.", {
+        id: "member-edit-validation",
+      });
+      return;
+    }
+    if (role !== "teacher" && wsIds.length > 1) {
+      notify.warning("Only teachers can be assigned to multiple groups.", {
+        id: "member-edit-validation",
+      });
+      return;
+    }
     setSaving(true);
     try {
       const courseList = courses
@@ -175,20 +227,44 @@ export function AdminPeopleTable<T extends ManageableRow>({
             .map((c) => c.trim())
             .filter(Boolean)
         : undefined;
-      for (const wsId of wsIds) {
-        await api.adminEducation.updateMember(workspaceId, {
-          userId: editRow.userId,
-          workspaceId: wsId,
-          workspaceRole: role,
-          teachingCourses: courseList,
-        });
-      }
+      const result = await api.adminEducation.updateMember(workspaceId, {
+        userId: editRow.userId,
+        workspaceId: wsIds[0],
+        workspaceIds: wsIds,
+        workspaceRole: role,
+        teachingCourses: courseList,
+      });
       if (newPassword.length >= 8 && editRow.userId) {
         await api.adminEducation.resetPersonPassword(workspaceId, editRow.userId, newPassword);
       }
+      const assignedGroups =
+        result.assignedGroups ??
+        selectedGroupNames(wsIds, groups) ??
+        asTeacherRow(editRow).assignedGroups ??
+        [];
+      const userId = String(editRow.userId);
+      setRows((prev) =>
+        prev.map((row) => {
+          if (String(row.userId) !== userId) return row;
+          return {
+            ...row,
+            workspaceId: wsIds[0],
+            workspaceIds: wsIds,
+            assignedGroupIds: wsIds,
+            assignedGroups,
+            teachingCourses: courseList ?? asTeacherRow(row).teachingCourses,
+            workload: wsIds.length,
+            workspaceRole: role,
+          } as T;
+        }),
+      );
       setEditRow(null);
+      setEditGroupIds([]);
       setNewPassword("");
+      notify.success("Professor assignment updated.", { id: "member-edit" });
       await syncAll();
+    } catch (err) {
+      notify.apiError(err, "Could not update member.", { id: "member-edit-error" });
     } finally {
       setSaving(false);
     }
@@ -200,7 +276,6 @@ export function AdminPeopleTable<T extends ManageableRow>({
     const validationError = validateAddForm();
     if (validationError) {
       setAddError(validationError);
-      toast.error(validationError);
       return;
     }
     setSaving(true);
@@ -231,10 +306,11 @@ export function AdminPeopleTable<T extends ManageableRow>({
       const classLabel = result.assignedGroups?.length
         ? result.assignedGroups.join(", ")
         : "the class";
-      toast.success(
+      notify.success(
         result.created
           ? `${result.user.name} was created and assigned to ${classLabel}.`
           : `${result.user.name} was assigned to ${classLabel}.`,
+        { id: "member-add" },
       );
       await syncAll();
     } catch (err) {
@@ -243,9 +319,8 @@ export function AdminPeopleTable<T extends ManageableRow>({
           ? err.status === 403
             ? "Only a department head can add people. Sign in as department head."
             : err.message
-          : "Could not create account. Try again.";
+          : formatErrorMessage(err, "Could not create account. Try again.");
       setAddError(msg);
-      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -254,8 +329,8 @@ export function AdminPeopleTable<T extends ManageableRow>({
   async function removeRow(row: T) {
     if (!workspaceId) return;
     const label = row.name ?? row.parentName ?? "this person";
-    const wsIdsForConfirm = (row as AdminTeacherRow).workspaceIds?.length
-      ? (row as AdminTeacherRow).workspaceIds!
+    const wsIdsForConfirm = asTeacherRow(row).workspaceIds?.length
+      ? asTeacherRow(row).workspaceIds!
       : row.workspaceId
         ? [row.workspaceId]
         : [];
@@ -267,8 +342,8 @@ export function AdminPeopleTable<T extends ManageableRow>({
     if (manageKind === "parent" && row.id) {
       await api.adminEducation.deleteParentLink(workspaceId, row.id);
     } else if (row.userId) {
-      const wsIds = (row as AdminTeacherRow).workspaceIds?.length
-        ? (row as AdminTeacherRow).workspaceIds!
+      const wsIds = asTeacherRow(row).workspaceIds?.length
+        ? asTeacherRow(row).workspaceIds!
         : row.workspaceId
           ? [row.workspaceId]
           : [];
@@ -294,13 +369,23 @@ export function AdminPeopleTable<T extends ManageableRow>({
                     size="icon"
                     title="Edit / reset password"
                     onClick={() => {
+                      const teacherRow = row as unknown as AdminTeacherRow;
+                      const rowWorkspaceIds = normalizeIds(
+                        teacherRow.assignedGroupIds ?? teacherRow.workspaceIds,
+                      );
+                      const fallbackWorkspaceIds = normalizeIds(
+                        row.workspaceId ? [row.workspaceId] : [],
+                      );
+                      const assignableIds = filterAssignableGroupIds(
+                        rowWorkspaceIds.length ? rowWorkspaceIds : fallbackWorkspaceIds,
+                        groups,
+                      );
                       setEditRow(row);
                       setRole(
                         (row as { workspaceRole?: WorkspaceRole }).workspaceRole ?? defaultRole,
                       );
-                      setCourses(
-                        (row as unknown as AdminTeacherRow).teachingCourses?.join(", ") ?? "",
-                      );
+                      setCourses(teacherRow.teachingCourses?.join(", ") ?? "");
+                      setEditGroupIds(assignableIds);
                       setNewPassword("");
                     }}
                   >
@@ -506,26 +591,67 @@ export function AdminPeopleTable<T extends ManageableRow>({
             <SheetHeader>
               <SheetTitle>Edit member</SheetTitle>
               <SheetDescription>
-                {editRow.name ?? editRow.email} — change role, courses, or set a new password if
-                they forgot theirs.
+                {editRow.name ?? editRow.email} — change assigned groups, role, courses, or set a
+                new password if they forgot theirs.
               </SheetDescription>
             </SheetHeader>
             <div className="mt-6 space-y-4">
-              {(editRow as AdminTeacherRow).assignedGroups &&
-              (editRow as AdminTeacherRow).assignedGroups!.length > 0 ? (
-                <div className="space-y-1">
-                  <p className="text-sm font-medium">Assigned classes</p>
-                  <p className="text-sm text-muted-foreground">
-                    {(editRow as AdminTeacherRow).assignedGroups!.join(", ")}
+              <div className="space-y-2">
+                <p className="text-sm font-medium">
+                  {role === "teacher" ? "Assigned groups" : "Assigned group"}
+                </p>
+                {role === "teacher" ? (
+                  <div className="max-h-48 space-y-2 overflow-y-auto rounded-md border border-input p-3">
+                    {groups.map((g) => (
+                      <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input"
+                          checked={editGroupIds.some((id) => isSameId(id, g.id))}
+                          onChange={() => toggleEditGroup(g.id)}
+                        />
+                        <span>{g.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                ) : (
+                  <select
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    value={editGroupIds[0] ?? ""}
+                    onChange={(e) => setEditGroupIds(e.target.value ? [e.target.value] : [])}
+                    required
+                  >
+                    <option value="">Select class / group</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {editGroupIds.length} class{editGroupIds.length === 1 ? "" : "es"} selected
+                </p>
+                {editGroupIds.length > 0 ? (
+                  <p className="text-xs font-medium text-foreground">
+                    {selectedGroupNames(editGroupIds, groups).join(", ")}
                   </p>
-                </div>
-              ) : null}
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Select one or more classes — changes apply when you save.
+                  </p>
+                )}
+              </div>
               <label className="block text-sm">
                 Role
                 <select
                   className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   value={role}
-                  onChange={(e) => setRole(e.target.value as WorkspaceRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as WorkspaceRole;
+                    setRole(nextRole);
+                    setEditGroupIds((ids) => (nextRole === "teacher" ? ids : ids.slice(0, 1)));
+                  }}
                 >
                   <option value="student">Student</option>
                   <option value="teacher">Teacher</option>
@@ -552,7 +678,10 @@ export function AdminPeopleTable<T extends ManageableRow>({
               </label>
             </div>
             <SheetFooter className="mt-6">
-              <Button onClick={() => void saveEdit()} disabled={saving}>
+              <Button
+                onClick={() => void saveEdit()}
+                disabled={saving || editGroupIds.length === 0}
+              >
                 {saving ? "Saving…" : "Save changes"}
               </Button>
             </SheetFooter>

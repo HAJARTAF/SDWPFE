@@ -2,7 +2,7 @@
  * Messagerie interne — canaux par secteur et par rôle (étudiant ≠ professeur, etc.).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Send } from "lucide-react";
+import { Hammer, Loader2, Send } from "lucide-react";
 import type { SectorConfig } from "@/modules/sectors/types";
 import { type ChannelKind, type MessagingChannelDef } from "@/modules/sectors/messagingChannels";
 import { getMessagingChannelsForRole } from "@/modules/sectors/messagingAccess";
@@ -13,8 +13,17 @@ import { api, ApiClientError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { useStartupProjectOptional } from "@/modules/startup/StartupProjectContext";
 
 type ThreadMessage = {
   id: string;
@@ -30,7 +39,15 @@ type ActiveChannel = {
   label: string;
 };
 
+type StartupProjectRow = {
+  id: string;
+  title: string;
+  conversationId?: string;
+};
+
 type MessagingRole = WorkspaceRole | "tenant-admin";
+
+const EMPTY_CHANNEL_EXCLUSIONS: ChannelKind[] = [];
 
 function formatTime(iso: string) {
   const d = new Date(iso);
@@ -45,31 +62,53 @@ export function MessagingSection({
   config,
   workspaceId,
   workspaceContext,
+  initialConversationId,
+  initialProjectId,
+  excludeChannelKinds = EMPTY_CHANNEL_EXCLUSIONS,
 }: {
   config: SectorConfig;
   workspaceId?: string;
   workspaceContext?: WorkspaceContext;
+  /** Deep-link from project team sheet or notifications */
+  initialConversationId?: string;
+  initialProjectId?: string;
+  /** Hide channels already shown elsewhere (e.g. class cohort chat). */
+  excludeChannelKinds?: ChannelKind[];
 }) {
   const { user } = useAuth();
+  const startupCtx = useStartupProjectOptional();
   const messagingRole: MessagingRole = workspaceContext?.workspaceRole ?? "tenant-admin";
+  const isStartupMessaging = config.id === "startup";
 
-  const channelDefs = useMemo(
-    () => getMessagingChannelsForRole(config.id, messagingRole),
-    [config.id, messagingRole],
-  );
+  const channelDefs = useMemo(() => {
+    const defs = getMessagingChannelsForRole(config.id, messagingRole);
+    if (!excludeChannelKinds.length) return defs;
+    const hidden = new Set(excludeChannelKinds);
+    return defs.filter((d) => !hidden.has(d.channelKind));
+  }, [config.id, messagingRole, excludeChannelKinds]);
   const useApi = Boolean(workspaceId && user);
 
   const [activeKind, setActiveKind] = useState<ChannelKind>(
     channelDefs[0]?.channelKind ?? "general",
   );
   const [channels, setChannels] = useState<ActiveChannel[]>([]);
+  const [generalConversationId, setGeneralConversationId] = useState<string | null>(null);
+  const [startupProjects, setStartupProjects] = useState<StartupProjectRow[]>([]);
+  const [knownProjectConversations, setKnownProjectConversations] = useState<Record<string, string>>(
+    {},
+  );
+  const [activeStartupProjectId, setActiveStartupProjectId] = useState<string | null>(null);
+  const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pinnedConversationId, setPinnedConversationId] = useState<string | null>(null);
+  const [pinnedConversationLabel, setPinnedConversationLabel] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const initialProjectHandled = useRef(false);
 
   useEffect(() => {
     if (channelDefs.some((c) => c.channelKind === activeKind)) return;
@@ -78,64 +117,257 @@ export function MessagingSection({
 
   const activeDef = channelDefs.find((c) => c.channelKind === activeKind) ?? channelDefs[0];
   const activeChannel = channels.find((c) => c.channelKind === activeKind);
+  const activeStartupProject = startupProjects.find((p) => p.id === activeStartupProjectId);
+
+  const activeConversationId = useMemo(() => {
+    if (pinnedConversationId) return pinnedConversationId;
+    if (isStartupMessaging) {
+      if (activeStartupProjectId) return activeStartupProject?.conversationId ?? null;
+      return generalConversationId;
+    }
+    return activeChannel?.conversationId ?? null;
+  }, [
+    pinnedConversationId,
+    isStartupMessaging,
+    activeStartupProjectId,
+    activeStartupProject?.conversationId,
+    generalConversationId,
+    activeChannel?.conversationId,
+  ]);
+
+  const threadTitle = useMemo(() => {
+    if (pinnedConversationLabel) return pinnedConversationLabel;
+    if (isStartupMessaging && activeStartupProjectId) return activeStartupProject?.title ?? "Project";
+    if (isStartupMessaging) return activeDef?.label ?? "General";
+    return activeChannel?.label ?? activeDef?.label;
+  }, [
+    pinnedConversationLabel,
+    isStartupMessaging,
+    activeStartupProjectId,
+    activeStartupProject?.title,
+    activeChannel?.label,
+    activeDef?.label,
+  ]);
+
+  const threadSubtitle = useMemo(() => {
+    if (pinnedConversationLabel) return "Private conversation";
+    if (isStartupMessaging && activeStartupProjectId) return "Team chat for this project only";
+    return activeDef?.description;
+  }, [pinnedConversationLabel, isStartupMessaging, activeStartupProjectId, activeDef?.description]);
+
+  const openProjectChat = useCallback(
+    async (projectId: string) => {
+      if (!workspaceId) return;
+      setActiveStartupProjectId(projectId);
+      setPinnedConversationId(null);
+      setPinnedConversationLabel(null);
+      setActiveKind("general");
+      setOpeningProjectId(projectId);
+      setError(null);
+      try {
+        const { conversation } = await api.startup.ensureProjectConversation(workspaceId, projectId);
+        setStartupProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId ? { ...p, conversationId: conversation.id } : p,
+          ),
+        );
+        setKnownProjectConversations((prev) => ({
+          ...prev,
+          [projectId]: conversation.id,
+        }));
+      } catch (e) {
+        setError(e instanceof ApiClientError ? e.message : "Could not open project chat.");
+      } finally {
+        setOpeningProjectId(null);
+      }
+    },
+    [workspaceId],
+  );
 
   const bootstrapApi = useCallback(async () => {
-    if (!workspaceId || !user) return;
+    if (!workspaceId || !user?.id) return;
     setLoadingChannels(true);
     setError(null);
     try {
       const resolved: ActiveChannel[] = [];
-      for (const def of channelDefs) {
-        if (def.channelKind === "general") {
-          const { conversation } = await api.conversations.forWorkspace(workspaceId);
+
+      if (isStartupMessaging) {
+        const generalRes = await api.conversations.forWorkspace(workspaceId);
+        const general = generalRes?.conversation;
+        if (!general?.id) {
+          throw new ApiClientError("Workspace general channel is unavailable.", 0);
+        }
+
+        setGeneralConversationId(general.id);
+
+        let wsConvs: Array<{ id: string; linkedStartupProjectId?: string }> = [];
+        try {
+          const channelsRes = await api.conversations.listWorkspaceChannels(workspaceId);
+          wsConvs = channelsRes?.conversations ?? [];
+        } catch {
+          /* optional — conversation ids are created on first project open */
+        }
+
+        const projectConvByProjectId: Record<string, string> = {};
+        for (const c of wsConvs) {
+          if (c.linkedStartupProjectId) {
+            projectConvByProjectId[c.linkedStartupProjectId] = c.id;
+          }
+        }
+        setKnownProjectConversations(projectConvByProjectId);
+
+        const generalDef = getMessagingChannelsForRole(config.id, messagingRole).find(
+          (d) => d.channelKind === "general",
+        );
+        if (generalDef) {
           resolved.push({
             channelKind: "general",
-            conversationId: conversation.id,
-            label: def.label,
-          });
-        } else {
-          const { conversation } = await api.conversations.ensureChannel(workspaceId, {
-            channelKind: def.channelKind,
-            name: def.label,
-          });
-          resolved.push({
-            channelKind: def.channelKind,
-            conversationId: conversation.id,
-            label: def.label,
+            conversationId: general.id,
+            label: generalDef.label,
           });
         }
+
+        if (initialConversationId) {
+          const linkedProject = wsConvs.find(
+            (c) => c.id === initialConversationId && c.linkedStartupProjectId,
+          );
+          if (linkedProject?.linkedStartupProjectId) {
+            const linkedId = linkedProject.linkedStartupProjectId;
+            setKnownProjectConversations((prev) => ({
+              ...prev,
+              [linkedId]: linkedProject.id,
+            }));
+            setActiveStartupProjectId(linkedId);
+          } else {
+            const inboxRes = await api.conversations.list();
+            const found = inboxRes?.conversations?.find((c) => c.id === initialConversationId);
+            if (found) {
+              const other = found.participants.find((p) => p.id !== user.id);
+              setPinnedConversationId(initialConversationId);
+              setPinnedConversationLabel(found.name ?? other?.name ?? "Direct message");
+            }
+          }
+        }
+      } else {
+        for (const def of channelDefs) {
+          if (def.channelKind === "general") {
+            const { conversation } = await api.conversations.forWorkspace(workspaceId);
+            resolved.push({
+              channelKind: "general",
+              conversationId: conversation.id,
+              label: def.label,
+            });
+          } else {
+            const { conversation } = await api.conversations.ensureChannel(workspaceId, {
+              channelKind: def.channelKind,
+              name: def.label,
+            });
+            resolved.push({
+              channelKind: def.channelKind,
+              conversationId: conversation.id,
+              label: def.label,
+            });
+          }
+        }
+
+        if (initialConversationId) {
+          const inChannels = resolved.find((c) => c.conversationId === initialConversationId);
+          if (inChannels) {
+            setPinnedConversationId(null);
+            setPinnedConversationLabel(null);
+            setActiveKind(inChannels.channelKind);
+          } else {
+            const { conversations: inbox } = await api.conversations.list();
+            const found = inbox.find((c) => c.id === initialConversationId);
+            if (found) {
+              const other = found.participants.find((p) => p.id !== user.id);
+              setPinnedConversationId(initialConversationId);
+              setPinnedConversationLabel(found.name ?? other?.name ?? "Direct message");
+            }
+          }
+        }
       }
+
       setChannels(resolved);
     } catch (e) {
       setError(e instanceof ApiClientError ? e.message : "Could not load channels.");
     } finally {
       setLoadingChannels(false);
     }
-  }, [workspaceId, user, channelDefs]);
+  }, [
+    workspaceId,
+    user?.id,
+    config.id,
+    messagingRole,
+    isStartupMessaging,
+    initialConversationId,
+  ]);
+
+  useEffect(() => {
+    setActiveStartupProjectId(null);
+    setKnownProjectConversations({});
+    initialProjectHandled.current = false;
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!isStartupMessaging || !workspaceId) return;
+
+    async function loadProjectRows() {
+      let rows = startupCtx?.projects ?? [];
+      if (rows.length === 0) {
+        try {
+          const res = await api.startup.listProjects(workspaceId);
+          rows = res?.projects ?? [];
+        } catch {
+          return;
+        }
+      }
+
+      setStartupProjects((prev) => {
+        const convMap = new Map(prev.map((p) => [p.id, p.conversationId]));
+        return rows.map((p) => ({
+          id: p.id,
+          title: p.title,
+          conversationId: convMap.get(p.id) ?? knownProjectConversations[p.id],
+        }));
+      });
+    }
+
+    void loadProjectRows();
+  }, [isStartupMessaging, workspaceId, startupCtx?.projects, knownProjectConversations]);
 
   useEffect(() => {
     if (useApi) void bootstrapApi();
     else {
-      setChannels([]);
-      setMessages([]);
+      setChannels((prev) => (prev.length === 0 ? prev : []));
+      setMessages((prev) => (prev.length === 0 ? prev : []));
+      setGeneralConversationId(null);
+      setStartupProjects((prev) => (prev.length === 0 ? prev : []));
     }
-  }, [useApi, bootstrapApi, channelDefs]);
+  }, [useApi, bootstrapApi]);
+
+  useEffect(() => {
+    if (!useApi || !isStartupMessaging || !initialProjectId || loadingChannels) return;
+    if (initialProjectHandled.current) return;
+    initialProjectHandled.current = true;
+    void openProjectChat(initialProjectId);
+  }, [useApi, isStartupMessaging, initialProjectId, loadingChannels, openProjectChat]);
 
   const loadMessages = useCallback(async () => {
-    if (!activeDef) return;
-
     if (!useApi) {
-      setMessages([]);
+      setMessages((prev) => (prev.length === 0 ? prev : []));
       return;
     }
 
-    const conv = channels.find((c) => c.channelKind === activeKind);
-    if (!conv) return;
+    const convId = activeConversationId;
+    if (!convId) {
+      setMessages((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
 
     setLoadingMessages(true);
-    setError(null);
     try {
-      const { messages: raw } = await api.conversations.listMessages(conv.conversationId, {
+      const { messages: raw } = await api.conversations.listMessages(convId, {
         limit: 80,
       });
       const mapped: ThreadMessage[] = [...raw].reverse().map((m) => {
@@ -151,18 +383,29 @@ export function MessagingSection({
         };
       });
       setMessages(mapped);
-      await api.conversations.markRead(conv.conversationId);
+      await api.conversations.markRead(convId);
     } catch (e) {
       setError(e instanceof ApiClientError ? e.message : "Could not load messages.");
     } finally {
       setLoadingMessages(false);
     }
-  }, [useApi, config.id, messagingRole, activeKind, channels, activeDef, user?.id]);
+  }, [useApi, user?.id, activeConversationId]);
 
   useEffect(() => {
-    if (useApi && channels.length === 0) return;
+    if (!useApi) return;
+    if (isStartupMessaging && loadingChannels) return;
+    if (!isStartupMessaging && channels.length === 0 && !pinnedConversationId) return;
+    if (!activeConversationId) return;
     void loadMessages();
-  }, [activeKind, channels.length, loadMessages, useApi]);
+  }, [
+    activeConversationId,
+    channels.length,
+    loadMessages,
+    useApi,
+    pinnedConversationId,
+    isStartupMessaging,
+    loadingChannels,
+  ]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -170,7 +413,7 @@ export function MessagingSection({
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
-    if (activeDef?.readOnly) return;
+    if (activeDef?.readOnly && !pinnedConversationId) return;
     const text = draft.trim();
     if (!text || sending) return;
 
@@ -180,14 +423,14 @@ export function MessagingSection({
       return;
     }
 
-    const conv = channels.find((c) => c.channelKind === activeKind);
-    if (!conv) {
+    const convId = activeConversationId;
+    if (!convId) {
       setSending(false);
       return;
     }
 
     try {
-      await api.conversations.send(conv.conversationId, { content: text });
+      await api.conversations.send(convId, { content: text });
       setDraft("");
       await loadMessages();
     } catch (err) {
@@ -196,6 +439,15 @@ export function MessagingSection({
       setSending(false);
     }
   }
+
+  function selectGeneral() {
+    setPinnedConversationId(null);
+    setPinnedConversationLabel(null);
+    setActiveStartupProjectId(null);
+    setActiveKind("general");
+  }
+
+  const threadIcon = isStartupMessaging && activeStartupProjectId ? Hammer : activeDef?.icon;
 
   return (
     <div className="space-y-4">
@@ -227,27 +479,195 @@ export function MessagingSection({
         </p>
       )}
 
+      {isStartupMessaging && useApi ? (
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="min-w-[220px] flex-1 space-y-1.5">
+              <Label htmlFor="startup-messaging-project" className="text-sm font-medium">
+                Project team chat
+              </Label>
+              <Select
+                value={activeStartupProjectId ?? "general"}
+                onValueChange={(value) => {
+                  if (value === "general") selectGeneral();
+                  else void openProjectChat(value);
+                }}
+                disabled={loadingChannels || Boolean(openingProjectId)}
+              >
+                <SelectTrigger id="startup-messaging-project" className="w-full max-w-lg">
+                  <SelectValue placeholder="Choose a project…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="general">General — everyone in the workspace</SelectItem>
+                  {startupProjects.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.title}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {startupProjects.length === 0
+                  ? "No projects assigned to you yet. Use General for workspace-wide chat."
+                  : "Pick a project to open a private chat with its assigned team only."}
+              </p>
+            </div>
+            {openingProjectId ? (
+              <div className="flex items-center gap-2 pb-1 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Opening project chat…
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <div className="grid min-h-[min(70vh,640px)] gap-0 overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[minmax(220px,280px)_1fr]">
-        <ChannelList
-          defs={channelDefs}
-          activeKind={activeKind}
-          onSelect={setActiveKind}
-          loading={loadingChannels}
-        />
+        {isStartupMessaging ? (
+          <StartupChannelList
+            generalDef={channelDefs.find((d) => d.channelKind === "general")}
+            projects={startupProjects}
+            activeProjectId={activeStartupProjectId}
+            generalActive={!activeStartupProjectId && !pinnedConversationId}
+            loading={loadingChannels}
+            openingProjectId={openingProjectId}
+            onSelectGeneral={selectGeneral}
+            onSelectProject={(id) => void openProjectChat(id)}
+          />
+        ) : (
+          <ChannelList
+            defs={channelDefs}
+            activeKind={activeKind}
+            onSelect={(kind) => {
+              setPinnedConversationId(null);
+              setPinnedConversationLabel(null);
+              setActiveKind(kind);
+            }}
+            loading={loadingChannels}
+          />
+        )}
         <ThreadPanel
           def={activeDef}
+          iconOverride={threadIcon}
+          titleOverride={threadTitle}
+          subtitleOverride={threadSubtitle}
           messages={messages}
-          loading={loadingMessages}
+          loading={loadingMessages || Boolean(openingProjectId && activeStartupProjectId === openingProjectId)}
           draft={draft}
           onDraftChange={setDraft}
           onSend={handleSend}
           sending={sending}
-          readOnly={activeDef?.readOnly === true}
-          conversationReady={Boolean(activeChannel)}
+          readOnly={pinnedConversationId ? false : activeDef?.readOnly === true}
+          conversationReady={Boolean(activeConversationId)}
           bottomRef={bottomRef}
           demoMode={!useApi}
         />
       </div>
+    </div>
+  );
+}
+
+function StartupChannelList({
+  generalDef,
+  projects,
+  activeProjectId,
+  generalActive,
+  loading,
+  openingProjectId,
+  onSelectGeneral,
+  onSelectProject,
+}: {
+  generalDef?: MessagingChannelDef;
+  projects: StartupProjectRow[];
+  activeProjectId: string | null;
+  generalActive: boolean;
+  loading: boolean;
+  openingProjectId: string | null;
+  onSelectGeneral: () => void;
+  onSelectProject: (projectId: string) => void;
+}) {
+  const GeneralIcon = generalDef?.icon;
+
+  return (
+    <div className="border-b border-border lg:border-b-0 lg:border-r">
+      <div className="border-b border-border px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        Channels
+      </div>
+      <ScrollArea className="h-[min(60vh,520px)]">
+        <ul className="p-2">
+          {loading ? (
+            <li className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+            </li>
+          ) : (
+            <>
+              {generalDef && GeneralIcon ? (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onSelectGeneral}
+                    className={cn(
+                      "mb-1 w-full rounded-lg px-3 py-2.5 text-left transition-colors",
+                      generalActive
+                        ? "bg-[var(--sector-glow)] text-[var(--sector-primary)]"
+                        : "hover:bg-muted/60",
+                    )}
+                  >
+                    <div className="flex items-center gap-2">
+                      <GeneralIcon className="h-4 w-4 shrink-0" />
+                      <span className="text-sm font-medium">{generalDef.label}</span>
+                    </div>
+                    <p className="mt-0.5 pl-6 text-[11px] leading-snug text-muted-foreground">
+                      {generalDef.description}
+                    </p>
+                  </button>
+                </li>
+              ) : null}
+
+              <li className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Projects
+              </li>
+              {projects.length === 0 ? (
+                <li className="px-3 py-4 text-center text-sm text-muted-foreground">
+                  No projects yet.
+                </li>
+              ) : (
+                projects.map((project) => {
+                  const active = activeProjectId === project.id;
+                  const opening = openingProjectId === project.id;
+                  return (
+                    <li key={project.id}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectProject(project.id)}
+                        disabled={opening}
+                        className={cn(
+                          "mb-1 w-full rounded-lg px-3 py-2.5 text-left transition-colors",
+                          active
+                            ? "bg-[var(--sector-glow)] text-[var(--sector-primary)]"
+                            : "hover:bg-muted/60",
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          {opening ? (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                          ) : (
+                            <Hammer className="h-4 w-4 shrink-0" />
+                          )}
+                          <span className="truncate text-sm font-medium">{project.title}</span>
+                        </div>
+                        <p className="mt-0.5 pl-6 text-[11px] leading-snug text-muted-foreground">
+                          Project team chat
+                        </p>
+                      </button>
+                    </li>
+                  );
+                })
+              )}
+            </>
+          )}
+        </ul>
+      </ScrollArea>
     </div>
   );
 }
@@ -319,6 +739,9 @@ function ChannelList({
 
 function ThreadPanel({
   def,
+  iconOverride,
+  titleOverride,
+  subtitleOverride,
   messages,
   loading,
   draft,
@@ -331,6 +754,9 @@ function ThreadPanel({
   demoMode,
 }: {
   def?: MessagingChannelDef;
+  iconOverride?: MessagingChannelDef["icon"];
+  titleOverride?: string;
+  subtitleOverride?: string;
   messages: ThreadMessage[];
   loading: boolean;
   draft: string;
@@ -342,7 +768,7 @@ function ThreadPanel({
   bottomRef: React.RefObject<HTMLDivElement | null>;
   demoMode: boolean;
 }) {
-  if (!def) {
+  if (!def && !titleOverride) {
     return (
       <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
         Sélectionnez un canal.
@@ -350,19 +776,26 @@ function ThreadPanel({
     );
   }
 
-  const Icon = def.icon;
+  const Icon = iconOverride ?? def?.icon;
+  const heading = titleOverride ?? def?.label ?? "Chat";
+  const subtitle = subtitleOverride ?? def?.description;
+
   return (
     <div className="flex min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-        <div
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-          style={{ background: "var(--sector-glow)", color: "var(--sector-primary)" }}
-        >
-          <Icon className="h-4 w-4" />
-        </div>
+        {Icon ? (
+          <div
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+            style={{ background: "var(--sector-glow)", color: "var(--sector-primary)" }}
+          >
+            <Icon className="h-4 w-4" />
+          </div>
+        ) : null}
         <div className="min-w-0 flex-1">
-          <div className="font-semibold">{def.label}</div>
-          <p className="text-xs text-muted-foreground">{def.description}</p>
+          <div className="font-semibold">{heading}</div>
+          {subtitle ? (
+            <p className="text-xs text-muted-foreground">{subtitle}</p>
+          ) : null}
         </div>
         {readOnly && (
           <Badge variant="secondary" className="shrink-0 text-[10px]">
@@ -430,7 +863,7 @@ function ThreadPanel({
           <Input
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}
-            placeholder={`Message — ${def.label}…`}
+            placeholder={`Message — ${heading}…`}
             disabled={!conversationReady || sending}
             className="flex-1"
           />

@@ -4,13 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Panel } from "@/components/dashboard/widgets";
 import { HrPageHeader, HrEmpty, HrLoading } from "@/modules/hr/hrShared";
 import { toast } from "sonner";
@@ -116,7 +110,10 @@ export function HrEvaluations({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="space-y-6">
-      <HrPageHeader title="Performance evaluations" description="Score employees and track goals." />
+      <HrPageHeader
+        title="Performance evaluations"
+        description="Score employees and track goals."
+      />
 
       <Panel title="Recent evaluations">
         {evaluations.length === 0 ? (
@@ -198,7 +195,9 @@ export function HrEvaluations({ workspaceId }: { workspaceId: string }) {
                   />
                 </div>
               ))}
-              <p className="text-xs text-muted-foreground">Overall score (preview): {overallPreview}</p>
+              <p className="text-xs text-muted-foreground">
+                Overall score (preview): {overallPreview}
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -225,7 +224,12 @@ export function HrEvaluations({ workspaceId }: { workspaceId: string }) {
           </div>
 
           <SheetFooter className="mt-8">
-            <Button type="button" variant="outline" onClick={() => setSheetOpen(false)} disabled={saving}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSheetOpen(false)}
+              disabled={saving}
+            >
               Cancel
             </Button>
             <Button type="button" onClick={submitEvaluation} disabled={saving || !selectedEmployee}>

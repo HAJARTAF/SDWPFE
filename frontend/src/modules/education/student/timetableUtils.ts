@@ -111,10 +111,7 @@ export function normalizeDayKey(
   return null;
 }
 
-export function slotGridStyle(
-  slot: StudentTimetableSlot,
-  gridStart: number = GRID_START,
-) {
+export function slotGridStyle(slot: StudentTimetableSlot, gridStart: number = GRID_START) {
   const start = parseMinutes(slot.startTime);
   const end = parseMinutes(slot.endTime);
   const safeStart = Number.isNaN(start) ? gridStart : start;
@@ -175,10 +172,7 @@ export function buildSlotsByDay(slots: StudentTimetableSlot[], weekStart: Date) 
 }
 
 /** Scroll offset so the earliest visible session is near the top of the grid. */
-export function earliestSlotScrollTop(
-  slots: StudentTimetableSlot[],
-  gridStart: number,
-) {
+export function earliestSlotScrollTop(slots: StudentTimetableSlot[], gridStart: number) {
   let earliest = Number.POSITIVE_INFINITY;
   for (const s of slots) {
     const start = parseMinutes(s.startTime);

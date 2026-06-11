@@ -1,4 +1,6 @@
 import { ApiError } from "../utils/ApiError.js";
+import { User } from "../models/User.js";
+import { UserWorkspaceAccess } from "../models/UserWorkspaceAccess.js";
 import { StudentEvent } from "../models/StudentEvent.js";
 import { EducationAssignment } from "../models/EducationAssignment.js";
 import { EducationGrade } from "../models/EducationGrade.js";
@@ -17,6 +19,8 @@ import {
 } from "../services/parentEducationService.js";
 import { listAnnouncementsForViewer } from "../utils/announcementAudience.js";
 import { resolveEducationHubWorkspaceIds } from "../services/educationSyncService.js";
+import { getStudentTimetable } from "../services/studentEducationService.js";
+import { ensureEducationDirectConversation } from "../services/educationMessaging.js";
 
 function workspaceScope(req) {
   return {
@@ -219,4 +223,60 @@ export async function listParentTeachers(req, res) {
   const scope = workspaceScope(req);
   const teachers = await listTeachersForWorkspace(scope);
   return res.json({ teachers });
+}
+
+/** GET /parent/timetable?studentId= */
+export async function getParentTimetable(req, res) {
+  assertParent(req);
+  const scope = workspaceScope(req);
+  const { studentId } = await resolveStudentId(req);
+  const timetable = await getStudentTimetable({
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    studentId,
+  });
+  return res.json({ timetable });
+}
+
+/** POST /parent/messages/teacher-thread */
+export async function ensureParentTeacherThread(req, res) {
+  assertParent(req);
+  const scope = workspaceScope(req);
+  const { teacherUserId, studentId: bodyStudentId } = req.body;
+  if (!teacherUserId) throw ApiError.badRequest("teacherUserId is required");
+
+  const studentId = bodyStudentId ?? (await resolveStudentId(req)).studentId;
+  await assertChildLinked({ ...scope, studentId });
+
+  const access = await UserWorkspaceAccess.findOne({
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    userId: teacherUserId,
+    workspaceRole: { $in: ["teacher", "manager", "admin", "owner"] },
+  });
+  if (!access) throw ApiError.forbidden("This user is not an instructor in this workspace");
+
+  const [teacher, student, parent] = await Promise.all([
+    User.findById(teacherUserId).select("name").lean(),
+    User.findById(studentId).select("name").lean(),
+    User.findById(scope.parentUserId).select("name").lean(),
+  ]);
+
+  const conv = await ensureEducationDirectConversation({
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    participantIds: [scope.parentUserId, teacherUserId],
+    channelKind: "dm_teacher_parent",
+    linkedStudentId: studentId,
+    name: `${parent?.name ?? "Parent"} ↔ ${teacher?.name ?? "Teacher"} (${student?.name ?? "Student"})`,
+    createdBy: scope.parentUserId,
+  });
+
+  return res.json({
+    conversation: {
+      id: String(conv._id),
+      name: conv.name,
+      channelKind: conv.channelKind,
+    },
+  });
 }

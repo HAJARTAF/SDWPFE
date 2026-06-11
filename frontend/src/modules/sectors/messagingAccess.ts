@@ -8,6 +8,7 @@ import {
   type ChannelKind,
   type MessagingChannelDef,
 } from "./messagingChannels";
+import { normalizeSectorId } from "./registry";
 
 const ALL = "*";
 
@@ -22,41 +23,20 @@ const SECTOR_MESSAGING: Record<
     owner: ALL,
     admin: ALL,
     manager: [],
-    teacher: [
-      "general",
-      "class",
-      "dm_teacher_parent",
-      "dm_student_parent",
-      "dm_teacher_student",
-    ],
+    teacher: ["general", "class", "dm_teacher_parent", "dm_student_parent", "dm_teacher_student"],
     member: ["general", "class"],
     student: ["general", "class", "dm_teacher_student", "dm_student_parent"],
-    viewer: [
-      "general",
-      "dm_teacher_parent",
-      "dm_student_parent",
-      "dm_teacher_student",
-    ],
-  },
-  design: {
-    "tenant-admin": ALL,
-    owner: ALL,
-    admin: ALL,
-    manager: ["general", "creative", "client", "team"],
-    member: ["general", "creative", "team"],
-    teacher: ["general", "creative", "team"],
-    student: ["general", "creative"],
-    viewer: ["general", "client"],
+    viewer: ["general", "dm_teacher_parent", "dm_student_parent", "dm_teacher_student"],
   },
   startup: {
     "tenant-admin": ALL,
     owner: ALL,
     admin: ALL,
-    manager: ["general", "team", "product"],
-    member: ["general", "team", "product"],
-    teacher: ["general", "product", "team"],
+    manager: ["general", "team", "project"],
+    member: ["general", "team", "project"],
+    teacher: ["general", "project", "team"],
     student: ["general", "team"],
-    viewer: ["general", "investors"],
+    viewer: ["general", "project"],
   },
   hr: {
     "tenant-admin": ALL,
@@ -115,22 +95,8 @@ const ROLE_PRESENTATION: Partial<
     },
     teacher: {
       class: {
-        label: "My class / Cohort",
-        description: "Announcements and updates for your group",
-      },
-    },
-  },
-  design: {
-    viewer: {
-      client: {
-        label: "Client channel",
-        description: "Approvals and feedback on deliverables",
-      },
-    },
-    student: {
-      creative: {
-        label: "Creative studio",
-        description: "Briefs and feedback on your work",
+        label: "Class group chat",
+        description: "Group chat with all students in your cohort",
       },
     },
   },
@@ -154,7 +120,7 @@ function resolveAllowedKinds(
   sectorId: SectorId,
   role: WorkspaceRole | "tenant-admin",
 ): Set<ChannelKind> | "all" {
-  const effectiveSector = sectorId === "design" ? "custom" : sectorId;
+  const effectiveSector = normalizeSectorId(sectorId);
   const table = SECTOR_MESSAGING[effectiveSector] ?? SECTOR_MESSAGING.custom;
   const vis = table[role];
   if (vis === ALL || (Array.isArray(vis) && (vis as readonly string[]).includes("*"))) return "all";
@@ -167,7 +133,7 @@ function applyRolePresentation(
   sectorId: SectorId,
   role: WorkspaceRole | "tenant-admin",
 ): MessagingChannelDef[] {
-  const effectiveSector = sectorId === "design" ? "custom" : sectorId;
+  const effectiveSector = normalizeSectorId(sectorId);
   const overrides = ROLE_PRESENTATION[effectiveSector]?.[role];
   if (!overrides) return channels;
   return channels.map((ch) => {
@@ -205,7 +171,7 @@ export function canWriteToMessagingChannel(
   channelKind: ChannelKind,
 ): boolean {
   if (!canAccessMessagingChannel(sectorId, role, channelKind)) return false;
-  const effectiveSector = sectorId === "design" ? "custom" : sectorId;
+  const effectiveSector = normalizeSectorId(sectorId);
   const readOnly = READ_ONLY_CHANNELS[effectiveSector]?.[role];
   return !(readOnly?.includes(channelKind) ?? false);
 }

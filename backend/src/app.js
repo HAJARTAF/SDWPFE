@@ -23,6 +23,7 @@ import invitationRoutes from "./routes/invitationRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import usersRoutes from "./routes/users.js";
 import messageRoutes from "./routes/messageRoutes.js";
+import hrPublicRoutes from "./routes/hrPublicRoutes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -55,7 +56,7 @@ export function createApp() {
   // --- Request logging ---
   if (!isProduction) app.use(morgan("dev"));
 
-  // --- Static uploads (design assets, PM project files) ---
+  // --- Static uploads (workspace files) ---
   app.use("/uploads", express.static(path.join(__dirname, "../uploads")));
 
   // --- Health check ---
@@ -73,6 +74,7 @@ export function createApp() {
   app.use("/api/invitations", invitationRoutes);
   app.use("/api/users", userRoutes);
   app.use("/api/conversations", messageRoutes);
+  app.use("/api/careers", hrPublicRoutes);
 
   // --- 404 + error handlers (must be last) ---
   app.use(notFoundHandler);

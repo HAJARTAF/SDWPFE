@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Calendar, Clock, MapPin, Users } from "lucide-react";
-import { api, ApiClientError, type StartupMeeting } from "@/lib/api";
+import { Calendar, Clock, ExternalLink, MapPin, Users, Video } from "lucide-react";
+import {
+  api,
+  ApiClientError,
+  type StartupMeeting,
+  type StartupProject,
+  type StartupTeam,
+} from "@/lib/api";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,9 +57,14 @@ function defaultDatetimeLocal() {
 export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
   const [meetings, setMeetings] = useState<StartupMeeting[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [projects, setProjects] = useState<StartupProject[]>([]);
+  const [teams, setTeams] = useState<StartupTeam[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [teamId, setTeamId] = useState("");
+  const [meetingType, setMeetingType] = useState<"online" | "physical">("online");
   const [scheduledAt, setScheduledAt] = useState(defaultDatetimeLocal);
   const [durationMinutes, setDurationMinutes] = useState("60");
   const [location, setLocation] = useState("");
@@ -63,12 +74,17 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [{ meetings: m }, { members: roster }] = await Promise.all([
-        api.startup.listMeetings(workspaceId),
-        api.workspaces.listMembers(workspaceId),
-      ]);
+      const [{ meetings: m }, { members: roster }, { projects: p }, { teams: t }] =
+        await Promise.all([
+          api.startup.listMeetings(workspaceId),
+          api.workspaces.listMembers(workspaceId),
+          api.startup.listProjects(workspaceId),
+          api.startup.listTeams(workspaceId),
+        ]);
       setMeetings(m);
       setMembers(roster);
+      setProjects(p);
+      setTeams(t);
     } catch (e) {
       const msg = e instanceof ApiClientError ? e.message : "Could not load meetings";
       toast.error(msg);
@@ -101,14 +117,20 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
     try {
       await api.startup.createMeeting(workspaceId, {
         title: title.trim(),
+        projectId: projectId || undefined,
+        teamId: teamId || undefined,
+        meetingType,
         scheduledAt,
         durationMinutes: Number(durationMinutes) || 60,
-        location: location.trim(),
+        location: meetingType === "physical" ? location.trim() : undefined,
         agenda: agenda.trim(),
         participants: participantIds,
       });
-      toast.success("Meeting scheduled");
+      toast.success("Meeting scheduled — participants notified");
       setTitle("");
+      setProjectId("");
+      setTeamId("");
+      setMeetingType("online");
       setScheduledAt(defaultDatetimeLocal());
       setDurationMinutes("60");
       setLocation("");
@@ -130,7 +152,7 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
       <StartupPageHeader
         eyebrow="Operations"
         title="Meetings"
-        description="Schedule with date, time, location, and everyone who should attend."
+        description="Schedule online or in-person meetings linked to projects and teams."
       />
 
       <Panel title="Schedule a meeting">
@@ -141,8 +163,67 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
               id="startup-meeting-title"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Sprint planning, investor sync"
+              placeholder="e.g. Sprint planning, client review"
             />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="startup-meeting-project">Project</Label>
+              <select
+                id="startup-meeting-project"
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={projectId}
+                onChange={(e) => setProjectId(e.target.value)}
+              >
+                <option value="">Optional</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="startup-meeting-team">Team</Label>
+              <select
+                id="startup-meeting-team"
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={teamId}
+                onChange={(e) => setTeamId(e.target.value)}
+              >
+                <option value="">Optional</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Meeting type</Label>
+            <div className="flex gap-4 text-sm">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="meeting-type"
+                  checked={meetingType === "online"}
+                  onChange={() => setMeetingType("online")}
+                />
+                Online (link generated automatically)
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="meeting-type"
+                  checked={meetingType === "physical"}
+                  onChange={() => setMeetingType("physical")}
+                />
+                In person
+              </label>
+            </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -169,15 +250,17 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
             </div>
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="startup-meeting-location">Location / link</Label>
-            <Input
-              id="startup-meeting-location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              placeholder="Room 3B, Google Meet, Zoom…"
-            />
-          </div>
+          {meetingType === "physical" ? (
+            <div className="space-y-2">
+              <Label htmlFor="startup-meeting-location">Location</Label>
+              <Input
+                id="startup-meeting-location"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="Room, address, or venue"
+              />
+            </div>
+          ) : null}
 
           <div className="space-y-2">
             <Label htmlFor="startup-meeting-agenda">Agenda</Label>
@@ -191,7 +274,7 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
           </div>
 
           <div className="space-y-2">
-            <Label>People concerned</Label>
+            <Label>Participants</Label>
             {members.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No workspace members yet. Invite your team from workspace settings.
@@ -238,11 +321,18 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
             <Panel key={m.id}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h3 className="text-base font-semibold">{m.title}</h3>
-                {m.createdByName ? (
-                  <span className="text-xs text-muted-foreground">
-                    Created by {m.createdByName}
-                  </span>
-                ) : null}
+                <div className="flex items-center gap-2">
+                  {m.meetingType ? (
+                    <Badge variant="secondary" className="capitalize">
+                      {m.meetingType}
+                    </Badge>
+                  ) : null}
+                  {m.createdByName ? (
+                    <span className="text-xs text-muted-foreground">
+                      Created by {m.createdByName}
+                    </span>
+                  ) : null}
+                </div>
               </div>
 
               <div className="mt-3 flex flex-col gap-2 text-sm text-muted-foreground">
@@ -256,6 +346,21 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
                   ) : null}
                 </div>
 
+                {m.meetingLink ? (
+                  <div className="flex items-center gap-2">
+                    <Video className="h-4 w-4 shrink-0" />
+                    <a
+                      href={m.meetingLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline inline-flex items-center gap-1"
+                    >
+                      Join meeting
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                ) : null}
+
                 {m.location ? (
                   <div className="flex items-center gap-2">
                     <MapPin className="h-4 w-4 shrink-0" />
@@ -267,7 +372,7 @@ export function StartupMeetings({ workspaceId }: { workspaceId: string }) {
                   <div className="flex items-start gap-2">
                     <Users className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>
-                      <p className="font-medium text-foreground">People concerned</p>
+                      <p className="font-medium text-foreground">Participants</p>
                       <ul className="mt-1 flex flex-wrap gap-1.5">
                         {(m.participantsDetail ?? []).map((p) => (
                           <Badge key={p.id} variant="outline" className="font-normal">

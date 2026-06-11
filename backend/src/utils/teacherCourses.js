@@ -14,10 +14,8 @@ export const WORKSPACE_COURSE_CATALOG = Object.freeze([
 const LEAD_ROLES = new Set(["owner", "admin", "manager"]);
 
 export function hasFullEducationScope(req) {
-  // Being in an "implicit" workspace should not automatically grant full scope.
-  // Full scope is reserved for department heads / admins (owner|admin|manager).
-  // Otherwise teachers should only see their own courses/exams/timetable.
-  if (req.isWorkspaceImplicit) return false;
+  // Tenant platform admins have implicit access to every workspace.
+  if (req.isWorkspaceImplicit) return true;
   const role = req.workspaceAccess?.workspaceRole;
   return LEAD_ROLES.has(role);
 }

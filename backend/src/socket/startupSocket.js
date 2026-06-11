@@ -4,6 +4,7 @@ import { User } from "../models/User.js";
 import { UserWorkspaceAccess } from "../models/UserWorkspaceAccess.js";
 import { StartupPresence } from "../models/StartupPresence.js";
 import { Tenant } from "../models/Tenant.js";
+import { setWorkspaceIo } from "../services/roadmapBroadcast.js";
 
 const PRESENCE_TTL_MS = 90_000;
 
@@ -58,9 +59,30 @@ export function initializeStartupSocket(httpServer) {
     }
   });
 
+  setWorkspaceIo(io);
+
   io.on("connection", (socket) => {
     let workspaceId = null;
     let tenantId = null;
+
+    /** Join workspace room for roadmap sync (all sectors). */
+    socket.on("workspace:subscribe", async ({ workspaceId: wsId }, cb) => {
+      try {
+        if (!wsId) throw new Error("workspaceId required");
+        const access = await UserWorkspaceAccess.findOne({
+          userId: socket.data.user._id,
+          workspaceId: wsId,
+          tenantId: socket.data.user.tenantId,
+        });
+        if (!access) throw new Error("Not a workspace member");
+        workspaceId = String(wsId);
+        tenantId = String(socket.data.user.tenantId);
+        socket.join(`workspace:${workspaceId}`);
+        cb?.({ ok: true });
+      } catch (err) {
+        cb?.({ ok: false, error: err.message });
+      }
+    });
 
     socket.on("presence:subscribe", async ({ workspaceId: wsId }, cb) => {
       try {

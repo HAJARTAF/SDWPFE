@@ -7,6 +7,5 @@ export { TeacherExamsGrades } from "./TeacherExamsGrades";
 export { TeacherStudents } from "./TeacherStudents";
 export { TeacherAttendance } from "./TeacherAttendance";
 export { TeacherAnnouncements } from "./TeacherAnnouncements";
-export { TeacherAnalytics } from "./TeacherAnalytics";
 export { TeacherDocuments } from "./TeacherDocuments";
 export { TeacherPrivateMessages } from "./TeacherPrivateMessages";

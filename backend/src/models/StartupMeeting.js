@@ -15,7 +15,11 @@ const startupMeetingSchema = new mongoose.Schema(
   {
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },
     workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: "Workspace", required: true, index: true },
+    projectId: { type: mongoose.Schema.Types.ObjectId, ref: "StartupProject", index: true },
+    teamId: { type: mongoose.Schema.Types.ObjectId, ref: "StartupTeam", index: true },
     title: { type: String, required: true, trim: true, maxlength: 200 },
+    meetingType: { type: String, enum: ["online", "physical"], default: "online" },
+    meetingLink: { type: String, default: "", trim: true, maxlength: 500 },
     scheduledAt: { type: Date },
     durationMinutes: { type: Number, default: 60, min: 15, max: 480 },
     location: { type: String, default: "", trim: true, maxlength: 200 },

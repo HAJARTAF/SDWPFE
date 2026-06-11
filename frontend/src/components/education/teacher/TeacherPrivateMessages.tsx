@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { useTeacherEducation } from "@/modules/education/teacher/useTeacherEducation";
+import { EducationCohortChat } from "@/components/education/shared/EducationCohortChat";
 import { cn } from "@/lib/utils";
 
 type DmRow = {
@@ -151,11 +152,23 @@ export function TeacherPrivateMessages({ workspaceId }: { workspaceId?: string }
     setNoteBody("");
   }
 
+  const cohortName =
+    hub.timetable?.className?.trim() ||
+    hub.meta?.className?.trim() ||
+    hub.documentDestinations?.groups?.[0]?.name ||
+    "Class";
+
   if (!workspaceId) return null;
 
   return (
     <div className="space-y-4">
-      <Panel title="Private messages" subtitle="Parents, students — DM threads (workspace-scoped)">
+      <EducationCohortChat
+        workspaceId={workspaceId}
+        cohortName={cohortName}
+        disabled={isOffline}
+      />
+
+      <Panel title="Private messages" subtitle="1:1 threads with parents or individual students">
         {isOffline && (
           <p className="mb-3 text-xs text-muted-foreground">
             Sign in to a workspace to use parent and student direct messages.

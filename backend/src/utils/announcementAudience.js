@@ -216,6 +216,7 @@ export async function listAnnouncementsForViewer({
   const rows = await EducationAnnouncement.find({
     tenantId,
     workspaceId: { $in: [...wsIds].map((id) => new mongoose.Types.ObjectId(id)) },
+    $or: [{ status: "published" }, { status: { $exists: false } }],
   })
     .sort({ pinned: -1, createdAt: -1 })
     .limit(100)

@@ -54,6 +54,7 @@ const education: SectorConfig = {
     { key: "professors", label: "Professors", icon: Users },
     { key: "students", label: "Students", icon: GraduationCap },
     { key: "exams", label: "Exams", icon: ClipboardList },
+    { key: "grade-validation", label: "Validate grades", icon: ClipboardCheck },
     { key: "grades", label: "Grades", icon: Award },
     { key: "assignments", label: "Assignments", icon: FileText },
     { key: "calendar", label: "Class timetables", icon: CalendarIcon },
@@ -121,6 +122,7 @@ const custom: SectorConfig = {
   },
   sidebar: [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
+    { key: "roadmap", label: "Roadmap", icon: Map },
     { key: "projects", label: "Projects", icon: FolderKanban },
     { key: "board", label: "Kanban", icon: ClipboardList },
     { key: "tasks", label: "Tasks", icon: CheckCircle2 },
@@ -137,7 +139,6 @@ const custom: SectorConfig = {
 
 export const SECTOR_REGISTRY: Record<SectorId, SectorConfig> = {
   education,
-  design: custom,
   startup,
   hr,
   custom,
@@ -145,15 +146,16 @@ export const SECTOR_REGISTRY: Record<SectorId, SectorConfig> = {
 
 export const SECTOR_LIST: SectorConfig[] = [education, startup, hr, custom];
 
-/** Legacy tenant sectors map to Custom Workspace. */
+/** Unknown or retired tenant sectors map to Custom Workspace. */
+export function normalizeSectorId(id: string): SectorId {
+  if ((SECTOR_REGISTRY as Record<string, SectorConfig>)[id]) return id as SectorId;
+  return "custom";
+}
+
 export function resolveSectorId(id: string): SectorId | undefined {
-  const key =
-    id === "architecture" || id === "engineering" || id === "design" ? "custom" : id;
-  return (SECTOR_REGISTRY as Record<string, SectorConfig>)[key]?.id;
+  return SECTOR_REGISTRY[normalizeSectorId(id)]?.id;
 }
 
 export function getSectorConfig(id: string): SectorConfig | undefined {
-  const key =
-    id === "architecture" || id === "engineering" || id === "design" ? "custom" : id;
-  return (SECTOR_REGISTRY as Record<string, SectorConfig>)[key];
+  return SECTOR_REGISTRY[normalizeSectorId(id)];
 }

@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useStartupHub } from "@/modules/startup/useStartupHub";
+import { startupNotificationSearch } from "@/modules/startup/notificationLinks";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -53,21 +54,49 @@ export function StartupNotificationsDropdown({
         {recent.length === 0 ? (
           <DropdownMenuItem disabled>No notifications</DropdownMenuItem>
         ) : (
-          recent.map((n) => (
-            <DropdownMenuItem
-              key={n.id}
-              className={cn("flex flex-col items-start gap-1 py-2", !n.readAt && "bg-muted/50")}
-              onClick={() => !n.readAt && void markRead([n.id])}
-            >
-              <span className="font-medium">{n.title}</span>
-              {n.body ? (
-                <span className="line-clamp-1 text-xs text-muted-foreground">{n.body}</span>
-              ) : null}
-              <span className="text-[10px] text-muted-foreground">
-                {formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })}
-              </span>
-            </DropdownMenuItem>
-          ))
+          recent.map((n) => {
+            const taskSearch = startupNotificationSearch(n, workspaceId);
+            const content = (
+              <>
+                <span className="font-medium">{n.title}</span>
+                {n.body ? (
+                  <span className="line-clamp-3 text-xs text-muted-foreground whitespace-pre-wrap">
+                    {n.body}
+                  </span>
+                ) : null}
+                <span className="text-[10px] text-muted-foreground">
+                  {n.createdAt
+                    ? formatDistanceToNow(new Date(n.createdAt), { addSuffix: true })
+                    : "Recently"}
+                </span>
+              </>
+            );
+
+            if (taskSearch) {
+              return (
+                <DropdownMenuItem key={n.id} asChild className={cn(!n.readAt && "bg-muted/50")}>
+                  <Link
+                    to="/dashboard/$sector"
+                    params={{ sector }}
+                    search={taskSearch}
+                    onClick={() => !n.readAt && void markRead([n.id])}
+                  >
+                    {content}
+                  </Link>
+                </DropdownMenuItem>
+              );
+            }
+
+            return (
+              <DropdownMenuItem
+                key={n.id}
+                className={cn("flex flex-col items-start gap-1 py-2", !n.readAt && "bg-muted/50")}
+                onClick={() => !n.readAt && void markRead([n.id])}
+              >
+                {content}
+              </DropdownMenuItem>
+            );
+          })
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>

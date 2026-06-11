@@ -10,7 +10,6 @@ import {
   Star,
   Inbox,
   Calendar,
-  BarChart3,
   Bell,
   Settings,
   User,
@@ -47,7 +46,6 @@ const MANAGER_SIDEBAR: HrSidebarItem[] = [
   { key: "evaluations", label: "Evaluations", icon: Star },
   { key: "requests", label: "Requests", icon: Inbox },
   { key: "meetings", label: "Meetings", icon: Calendar },
-  { key: "analytics", label: "Analytics", icon: BarChart3 },
   { key: "notifications", label: "Notifications", icon: Bell },
   { key: "settings", label: "Settings", icon: Settings },
 ];

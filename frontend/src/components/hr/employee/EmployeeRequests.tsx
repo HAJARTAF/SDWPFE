@@ -209,5 +209,7 @@ function StatusBadge({ status }: { status: string }) {
         : status === "cancelled"
           ? "text-muted-foreground"
           : "text-amber-700 dark:text-amber-400";
-  return <span className={`text-xs font-medium capitalize ${tone}`}>{status.replace("_", " ")}</span>;
+  return (
+    <span className={`text-xs font-medium capitalize ${tone}`}>{status.replace("_", " ")}</span>
+  );
 }

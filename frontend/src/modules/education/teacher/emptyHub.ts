@@ -33,6 +33,7 @@ export const EMPTY_TEACHER_HUB: TeacherEducationHub = {
   pendingAssignments: [],
   submissionsToReview: [],
   recentAnnouncements: [],
+  announcementHistory: [],
   assignmentAnalytics: [],
   classAssignments: [],
   classExams: [],
@@ -56,6 +57,8 @@ export const EMPTY_TEACHER_HUB: TeacherEducationHub = {
   studentNotes: [],
   requests: [],
   notifications: [],
+  activityHistory: [],
   teachingCourses: [],
   canManageAllCourses: false,
+  documentDestinations: { canPickDestinations: false, groups: [], grades: [] },
 };

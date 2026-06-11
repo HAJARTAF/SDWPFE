@@ -1,46 +1,50 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiClientError, type StartupProject } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams } from "@tanstack/react-router";
+import { api, ApiClientError, type StartupProject, type StartupTeam } from "@/lib/api";
+import { notify } from "@/lib/feedback";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
+import {
+  StartupProjectTeamSheet,
+  type ProjectTeamMember,
+} from "@/components/startup/StartupProjectTeamSheet";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { StartupPageHeader, StartupEmpty, StartupLoading } from "@/modules/startup/startupShared";
 import type { StartupPersona } from "@/modules/startup/startupRoles";
-import {
-  STARTUP_PROJECT_VIEWS,
-  useStartupProject,
-} from "@/modules/startup/StartupProjectContext";
+import { STARTUP_PROJECT_VIEWS, useStartupProject } from "@/modules/startup/StartupProjectContext";
 
 type TeamMember = { id: string; name: string; role: string };
 
-const CATEGORIES = ["product", "feature", "platform", "infrastructure", "growth", "other"] as const;
-const PRODUCT_TYPES = ["saas", "mobile", "api", "ai", "marketplace", "agency", "other"] as const;
+const PROJECT_TYPES = [
+  "development",
+  "mobile_app",
+  "web_application",
+  "ai_project",
+  "research",
+  "internal",
+  "maintenance",
+] as const;
 const STATUSES = ["planning", "active", "paused", "released", "archived"] as const;
 const PRIORITIES = ["low", "medium", "high", "critical"] as const;
-const ROADMAP_STAGES = ["discovery", "mvp", "beta", "ga", "scale"] as const;
 
 const emptyForm = () => ({
   title: "",
   description: "",
-  category: "product" as string,
-  productType: "saas" as string,
+  projectType: "development" as string,
   status: "planning" as string,
   priority: "medium" as string,
-  roadmapStage: "discovery" as string,
-  releaseVersion: "",
-  startDate: "",
-  releaseDate: "",
-  estimatedBudget: "",
-  assignedProductManager: "",
+  deadline: "",
+  teamId: "",
+  clientUserId: "",
+  clientName: "",
+  tags: "",
   assignedDevelopers: [] as string[],
   repositoryUrl: "",
   repositoryLabel: "Repository",
   deploymentUrl: "",
   deploymentLabel: "Staging / Production",
-  milestoneTitle: "",
-  milestoneDescription: "",
-  milestoneTargetDate: "",
 });
 
 function formatDate(d?: string) {
@@ -66,12 +70,15 @@ export function StartupProjects({
   persona: StartupPersona;
   readOnly?: boolean;
 }) {
-  const canEdit = !readOnly && (persona === "product_manager" || persona === "founder");
-  const canSetBudget = persona === "product_manager";
+  const canEdit = !readOnly && (persona === "team_leader" || persona === "admin_tenant");
+  const { sector } = useParams({ from: "/dashboard/$sector" });
   const { linkToView, setActiveProjectId, refreshProjects } = useStartupProject();
   const [projects, setProjects] = useState<StartupProject[]>([]);
+  const [teams, setTeams] = useState<StartupTeam[]>([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState<ProjectTeamMember[]>([]);
   const [developers, setDevelopers] = useState<TeamMember[]>([]);
-  const [managers, setManagers] = useState<TeamMember[]>([]);
+  const [clients, setClients] = useState<TeamMember[]>([]);
+  const [teamSheetProject, setTeamSheetProject] = useState<StartupProject | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -81,29 +88,42 @@ export function StartupProjects({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.startup.listProjects(workspaceId);
+      const [res, members, teamsRes] = await Promise.all([
+        api.startup.listProjects(workspaceId),
+        api.workspaces.listMembers(workspaceId),
+        api.startup.listTeams(workspaceId),
+      ]);
       setProjects(res.projects);
+      setTeams(teamsRes.teams);
+      const userId = (u: { id?: string; _id?: string }) =>
+        u.id ?? (u._id != null ? String(u._id) : "");
+      setWorkspaceMembers(
+        members.members
+          .map((m) => ({
+            id: userId(m.user),
+            name: m.user.name,
+            email: m.user.email,
+          }))
+          .filter((m) => m.id),
+      );
       if (canEdit) {
-        const members = await api.workspaces.listMembers(workspaceId);
-        const userId = (u: { id?: string; _id?: string }) =>
-          u.id ?? (u._id != null ? String(u._id) : "");
         setDevelopers(
           members.members
             .filter((m) => m.workspaceRole === "member")
             .map((m) => ({
               id: userId(m.user),
               name: m.user.name,
-              role: "Developer / Tech Lead",
+              role: "Member",
             }))
             .filter((m) => m.id),
         );
-        setManagers(
+        setClients(
           members.members
-            .filter((m) => ["manager", "admin", "owner"].includes(m.workspaceRole))
+            .filter((m) => m.workspaceRole === "viewer")
             .map((m) => ({
               id: userId(m.user),
               name: m.user.name,
-              role: m.workspaceRole === "manager" ? "Product Manager" : "Leadership",
+              role: "Client",
             }))
             .filter((m) => m.id),
         );
@@ -117,7 +137,10 @@ export function StartupProjects({
     load();
   }, [load]);
 
-  function updateForm<K extends keyof ReturnType<typeof emptyForm>>(key: K, value: ReturnType<typeof emptyForm>[K]) {
+  function updateForm<K extends keyof ReturnType<typeof emptyForm>>(
+    key: K,
+    value: ReturnType<typeof emptyForm>[K],
+  ) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -148,27 +171,24 @@ export function StartupProjects({
 
     setSaving(true);
     try {
+      const tags = form.tags
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
       const { project: created } = await api.startup.createProject(workspaceId, {
         title: form.title.trim(),
         description: form.description.trim(),
-        category: form.category,
-        productType: form.productType,
+        projectType: form.projectType,
         status: form.status,
         priority: form.priority,
-        roadmapStage: form.roadmapStage,
-        releaseVersion: form.releaseVersion.trim(),
-        startDate: form.startDate || undefined,
-        releaseDate: form.releaseDate || undefined,
-        ...(canSetBudget
-          ? { estimatedBudget: form.estimatedBudget ? Number(form.estimatedBudget) : 0 }
-          : {}),
-        assignedProductManager: form.assignedProductManager || undefined,
+        deadline: form.deadline || undefined,
+        teamId: form.teamId || undefined,
+        clientUserId: form.clientUserId || undefined,
+        clientName: form.clientName.trim() || undefined,
+        tags,
         assignedDevelopers: form.assignedDevelopers,
         repositoryLinks,
         deploymentLinks,
-        milestoneTitle: form.milestoneTitle.trim() || undefined,
-        milestoneDescription: form.milestoneDescription.trim() || undefined,
-        milestoneTargetDate: form.milestoneTargetDate || undefined,
       });
       setForm(emptyForm());
       setFormSuccess("Project created. Your team can start working from the details below.");
@@ -188,19 +208,76 @@ export function StartupProjects({
     }
   }
 
-  const isDeveloperView = persona === "developer";
+  async function archiveProject(id: string) {
+    try {
+      await api.startup.updateProject(workspaceId, id, { status: "archived", archived: true });
+      notify.success("Project archived");
+      await load();
+      await refreshProjects();
+    } catch (err) {
+      notify.error(err instanceof ApiClientError ? err.message : "Could not archive project");
+    }
+  }
+
+  async function deleteProject(id: string) {
+    if (!window.confirm("Delete this project permanently?")) return;
+    try {
+      await api.startup.deleteProject(workspaceId, id);
+      notify.success("Project deleted");
+      await load();
+      await refreshProjects();
+    } catch (err) {
+      notify.error(err instanceof ApiClientError ? err.message : "Could not delete project");
+    }
+  }
+
+  const isDeveloperView = persona === "member";
+
+  const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
+
+  const memberDirectory = useMemo(
+    () => new Map(workspaceMembers.map((m) => [m.id, m])),
+    [workspaceMembers],
+  );
+
+  function projectTeam(project: StartupProject): StartupTeam | null {
+    if (!project.teamId) return null;
+    return teamById.get(project.teamId) ?? null;
+  }
+
+  function projectTeamMembers(project: StartupProject): ProjectTeamMember[] {
+    const team = projectTeam(project);
+    if (team?.members?.length) {
+      return team.members.map((m) => ({
+        id: m.id,
+        name: m.name,
+        email: m.email,
+      }));
+    }
+    if (team?.memberIds?.length) {
+      return team.memberIds
+        .map((id) => memberDirectory.get(id))
+        .filter((m): m is ProjectTeamMember => Boolean(m));
+    }
+    const devIds = project.assignedDevelopers ?? [];
+    return devIds
+      .map((id) => memberDirectory.get(String(id)))
+      .filter((m): m is ProjectTeamMember => Boolean(m));
+  }
 
   if (loading) return <StartupLoading />;
 
   return (
     <div className="space-y-6">
       <StartupPageHeader
-        eyebrow={isDeveloperView ? "Assigned work" : persona === "product_manager" ? "Product" : "Projects"}
+        eyebrow={
+          isDeveloperView ? "Assigned work" : persona === "team_leader" ? "Projects" : "Projects"
+        }
         title={isDeveloperView ? "My projects" : "Products & initiatives"}
         description={
           isDeveloperView
-            ? "Full briefs from your product manager: scope, timeline, repository links, milestones, and specs for everything assigned to you."
-            : "Define full project briefs so engineers, PMs, and stakeholders know scope, timeline, links, and ownership."
+            ? "Projects assigned to you — scope, timeline, repository links, and specs."
+            : "Create and manage projects with team, client, deadline, and delivery links."
         }
       />
 
@@ -241,32 +318,17 @@ export function StartupProjects({
             </section>
 
             <section>
-              <h3 className="text-sm font-medium mb-3">Classification</h3>
+              <h3 className="text-sm font-medium mb-3">Details</h3>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="space-y-2">
-                  <Label htmlFor="proj-category">Category</Label>
-                  <select
-                    id="proj-category"
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={form.category}
-                    onChange={(e) => updateForm("category", e.target.value)}
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {labelize(c)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="proj-type">Product type</Label>
+                  <Label htmlFor="proj-type">Project type</Label>
                   <select
                     id="proj-type"
                     className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={form.productType}
-                    onChange={(e) => updateForm("productType", e.target.value)}
+                    value={form.projectType}
+                    onChange={(e) => updateForm("projectType", e.target.value)}
                   >
-                    {PRODUCT_TYPES.map((t) => (
+                    {PROJECT_TYPES.map((t) => (
                       <option key={t} value={t}>
                         {labelize(t)}
                       </option>
@@ -304,123 +366,91 @@ export function StartupProjects({
                   </select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="proj-stage">Roadmap stage</Label>
+                  <Label htmlFor="proj-deadline">Deadline</Label>
+                  <Input
+                    id="proj-deadline"
+                    type="date"
+                    value={form.deadline}
+                    onChange={(e) => updateForm("deadline", e.target.value)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="proj-team">Team</Label>
                   <select
-                    id="proj-stage"
+                    id="proj-team"
                     className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={form.roadmapStage}
-                    onChange={(e) => updateForm("roadmapStage", e.target.value)}
+                    value={form.teamId}
+                    onChange={(e) => updateForm("teamId", e.target.value)}
                   >
-                    {ROADMAP_STAGES.map((s) => (
-                      <option key={s} value={s}>
-                        {labelize(s)}
+                    <option value="">Unassigned</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="proj-version">Target release version</Label>
+                  <Label htmlFor="proj-client">Client (workspace user)</Label>
+                  <select
+                    id="proj-client"
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    value={form.clientUserId}
+                    onChange={(e) => updateForm("clientUserId", e.target.value)}
+                  >
+                    <option value="">None</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="proj-client-name">Client name (external)</Label>
                   <Input
-                    id="proj-version"
-                    value={form.releaseVersion}
-                    onChange={(e) => updateForm("releaseVersion", e.target.value)}
-                    placeholder="e.g. 1.0.0"
+                    id="proj-client-name"
+                    value={form.clientName}
+                    onChange={(e) => updateForm("clientName", e.target.value)}
+                    placeholder="If not a workspace user"
+                  />
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <Label htmlFor="proj-tags">Tags (comma-separated)</Label>
+                  <Input
+                    id="proj-tags"
+                    value={form.tags}
+                    onChange={(e) => updateForm("tags", e.target.value)}
+                    placeholder="mvp, mobile, q2"
                   />
                 </div>
               </div>
             </section>
 
             <section>
-              <h3 className="text-sm font-medium mb-3">Timeline & budget</h3>
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-2">
-                  <Label htmlFor="proj-start">Start date</Label>
-                  <Input
-                    id="proj-start"
-                    type="date"
-                    value={form.startDate}
-                    onChange={(e) => updateForm("startDate", e.target.value)}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="proj-release">Target release date</Label>
-                  <Input
-                    id="proj-release"
-                    type="date"
-                    value={form.releaseDate}
-                    onChange={(e) => updateForm("releaseDate", e.target.value)}
-                  />
-                </div>
-                {canSetBudget ? (
-                  <div className="space-y-2">
-                    <Label htmlFor="proj-budget">Estimated budget (USD)</Label>
-                    <Input
-                      id="proj-budget"
-                      type="number"
-                      min={0}
-                      step={100}
-                      value={form.estimatedBudget}
-                      onChange={(e) => updateForm("estimatedBudget", e.target.value)}
-                      placeholder="0"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <Label className="text-muted-foreground">Estimated budget</Label>
-                    <p className="text-sm text-muted-foreground pt-2">
-                      Set by the product manager in{" "}
-                      <span className="font-medium text-foreground">Funding</span>.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section>
-              <h3 className="text-sm font-medium mb-3">Team</h3>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="proj-pm">Product manager owner</Label>
-                  <select
-                    id="proj-pm"
-                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    value={form.assignedProductManager}
-                    onChange={(e) => updateForm("assignedProductManager", e.target.value)}
-                  >
-                    <option value="">— Optional —</option>
-                    {managers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({m.role})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Assigned developers / tech leads</Label>
-                  {developers.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      Invite developers to the workspace to assign them here.
-                    </p>
-                  ) : (
-                    <ul className="space-y-2 rounded-md border border-input p-3 max-h-40 overflow-y-auto">
-                      {developers.map((d) => (
-                        <li key={d.id} className="flex items-center gap-2 text-sm">
-                          <input
-                            type="checkbox"
-                            id={`dev-${d.id}`}
-                            checked={form.assignedDevelopers.includes(d.id)}
-                            onChange={() => toggleDeveloper(d.id)}
-                            className="rounded border-input"
-                          />
-                          <label htmlFor={`dev-${d.id}`} className="cursor-pointer">
-                            {d.name}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
+              <h3 className="text-sm font-medium mb-3">Assigned members</h3>
+              {developers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Invite members to the workspace to assign them here.
+                </p>
+              ) : (
+                <ul className="space-y-2 rounded-md border border-input p-3 max-h-40 overflow-y-auto">
+                  {developers.map((d) => (
+                    <li key={d.id} className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        id={`dev-${d.id}`}
+                        checked={form.assignedDevelopers.includes(d.id)}
+                        onChange={() => toggleDeveloper(d.id)}
+                        className="rounded border-input"
+                      />
+                      <label htmlFor={`dev-${d.id}`} className="cursor-pointer">
+                        {d.name}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
 
             <section>
@@ -461,40 +491,6 @@ export function StartupProjects({
               </div>
             </section>
 
-            <section>
-              <h3 className="text-sm font-medium mb-3">First milestone (optional)</h3>
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2 md:col-span-2">
-                  <Label htmlFor="ms-title">Milestone title</Label>
-                  <Input
-                    id="ms-title"
-                    value={form.milestoneTitle}
-                    onChange={(e) => updateForm("milestoneTitle", e.target.value)}
-                    placeholder="e.g. MVP feature-complete"
-                  />
-                </div>
-                <div className="space-y-2 md:col-span-2">
-                  <Label htmlFor="ms-desc">Milestone notes</Label>
-                  <Textarea
-                    id="ms-desc"
-                    value={form.milestoneDescription}
-                    onChange={(e) => updateForm("milestoneDescription", e.target.value)}
-                    rows={2}
-                    placeholder="Scope for this milestone…"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="ms-date">Target date</Label>
-                  <Input
-                    id="ms-date"
-                    type="date"
-                    value={form.milestoneTargetDate}
-                    onChange={(e) => updateForm("milestoneTargetDate", e.target.value)}
-                  />
-                </div>
-              </div>
-            </section>
-
             <Button type="submit" disabled={saving || !form.title.trim()}>
               {saving ? "Creating…" : "Create project"}
             </Button>
@@ -520,63 +516,33 @@ export function StartupProjects({
                   {labelize(p.status)}
                 </span>
               </div>
-              {p.productManager ? (
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Product manager:{" "}
-                  <span className="font-medium text-foreground">{p.productManager.name}</span>
-                  {p.productManager.email ? (
-                    <span className="text-muted-foreground"> · {p.productManager.email}</span>
-                  ) : null}
-                </p>
-              ) : null}
               <p className="mt-1 text-xs text-muted-foreground">
-                {labelize(p.category)} · {labelize(p.productType)} · {labelize(p.priority)}{" "}
-                priority · {p.completionPercentage ?? 0}% complete
+                {labelize(p.projectType)} · {labelize(p.priority)} priority ·{" "}
+                {p.completionPercentage ?? 0}% complete
+                {p.clientName ? ` · Client: ${p.clientName}` : ""}
               </p>
+              {p.tags && p.tags.length > 0 ? (
+                <p className="mt-1 text-xs text-muted-foreground">Tags: {p.tags.join(", ")}</p>
+              ) : null}
               {p.description ? (
-                <p className="mt-3 text-sm text-muted-foreground whitespace-pre-wrap">{p.description}</p>
+                <p className="mt-3 text-sm text-muted-foreground whitespace-pre-wrap">
+                  {p.description}
+                </p>
               ) : null}
               <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                 <div>
-                  <dt className="text-muted-foreground">Roadmap stage</dt>
-                  <dd className="font-medium capitalize">{labelize(p.roadmapStage)}</dd>
+                  <dt className="text-muted-foreground">Deadline</dt>
+                  <dd className="font-medium">{formatDate(p.deadline) ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Release</dt>
-                  <dd className="font-medium">{p.releaseVersion || "—"}</dd>
+                  <dt className="text-muted-foreground">Team</dt>
+                  <dd className="font-medium">{projectTeam(p)?.name ?? "Unassigned"}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Start</dt>
-                  <dd className="font-medium">{formatDate(p.startDate) ?? "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Target release</dt>
-                  <dd className="font-medium">{formatDate(p.releaseDate) ?? "—"}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Budget</dt>
-                  <dd className="font-medium">
-                    ${(p.estimatedBudget ?? 0).toLocaleString()}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Developers assigned</dt>
-                  <dd className="font-medium">{p.assignedDevelopers?.length ?? 0}</dd>
+                  <dt className="text-muted-foreground">People on project</dt>
+                  <dd className="font-medium">{projectTeamMembers(p).length}</dd>
                 </div>
               </dl>
-              {p.milestones && p.milestones.length > 0 ? (
-                <div className="mt-4">
-                  <p className="text-xs font-medium text-muted-foreground mb-1">Milestones</p>
-                  <ul className="text-sm space-y-1">
-                    {p.milestones.map((m) => (
-                      <li key={m.id ?? m.title}>
-                        {m.title}
-                        {m.targetDate ? ` · ${formatDate(m.targetDate)}` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
               {(p.repositoryLinks?.length ?? 0) > 0 || (p.deploymentLinks?.length ?? 0) > 0 ? (
                 <div className="mt-4 flex flex-wrap gap-3 text-sm">
                   {p.repositoryLinks?.map((link) => (
@@ -607,6 +573,26 @@ export function StartupProjects({
                 <Button type="button" size="sm" onClick={() => setActiveProjectId(p.id)}>
                   {isDeveloperView ? "Work on this project" : "Focus project"}
                 </Button>
+                {canEdit && p.status !== "archived" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void archiveProject(p.id)}
+                  >
+                    Archive
+                  </Button>
+                ) : null}
+                {canEdit ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => void deleteProject(p.id)}
+                  >
+                    Delete
+                  </Button>
+                ) : null}
                 {STARTUP_PROJECT_VIEWS.map((item) => (
                   <Button
                     key={item.view}
@@ -618,11 +604,31 @@ export function StartupProjects({
                     {item.label}
                   </Button>
                 ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setTeamSheetProject(p)}
+                >
+                  Team
+                </Button>
               </div>
             </Panel>
           ))}
         </div>
       )}
+
+      <StartupProjectTeamSheet
+        open={teamSheetProject != null}
+        onOpenChange={(open) => {
+          if (!open) setTeamSheetProject(null);
+        }}
+        project={teamSheetProject}
+        team={teamSheetProject ? projectTeam(teamSheetProject) : null}
+        members={teamSheetProject ? projectTeamMembers(teamSheetProject) : []}
+        workspaceId={workspaceId}
+        sector={sector}
+      />
     </div>
   );
 }

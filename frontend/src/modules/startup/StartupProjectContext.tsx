@@ -12,7 +12,6 @@ import { api, type StartupProject } from "@/lib/api";
 
 export const STARTUP_PROJECT_VIEWS = [
   { view: "tasks", label: "Tasks" },
-  { view: "sprints", label: "Sprints" },
   { view: "roadmap", label: "Roadmap" },
   { view: "bugs", label: "Bugs" },
   { view: "deployments", label: "Deployments" },
@@ -130,9 +129,7 @@ export function StartupProjectProvider({
     ],
   );
 
-  return (
-    <StartupProjectContext.Provider value={value}>{children}</StartupProjectContext.Provider>
-  );
+  return <StartupProjectContext.Provider value={value}>{children}</StartupProjectContext.Provider>;
 }
 
 export function useStartupProject() {

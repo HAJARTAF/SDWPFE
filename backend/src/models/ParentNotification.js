@@ -9,6 +9,7 @@ const NOTIFICATION_TYPES = [
   "deadline",
   "attendance",
   "alert",
+  "document",
 ];
 
 const parentNotificationSchema = new mongoose.Schema(

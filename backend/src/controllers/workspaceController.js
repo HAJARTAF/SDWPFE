@@ -16,6 +16,7 @@ import { buildWorkspaceAccessEnvelope } from "../services/accessResolver.js";
 import { Tenant } from "../models/Tenant.js";
 import { notifyWorkspaceRoleMembers } from "../services/educationSyncService.js";
 import { assertStartupMemberCapacity, isStartupSector } from "../utils/startupWorkspaceLimits.js";
+import { workspaceSearch } from "../services/hrSearchService.js";
 
 /* ---------- helpers ---------- */
 
@@ -400,4 +401,10 @@ export async function removeMember(req, res) {
     { $pull: { participants: target.userId } }
   );
   return res.status(204).end();
+}
+
+/** Cross-sector workspace search (HR implemented; others can extend). */
+export async function searchWorkspace(req, res) {
+  const result = await workspaceSearch(req);
+  return res.json(result);
 }

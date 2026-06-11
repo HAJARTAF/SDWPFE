@@ -7,18 +7,19 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { StartupPageHeader, StartupEmpty, StartupLoading } from "@/modules/startup/startupShared";
 import { useStartupProject } from "@/modules/startup/StartupProjectContext";
-import { StartupProjectMeta } from "./StartupProjectBar";
 import type { StartupPersona } from "@/modules/startup/startupRoles";
+import {
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  TASK_TYPES,
+  statusLabel,
+  type TaskStatus,
+} from "@/modules/startup/taskConstants";
+import { useAuth } from "@/lib/auth";
+import { notify, formatErrorMessage } from "@/lib/feedback";
+import { StartupTaskKanban } from "./StartupTaskKanban";
 
 type AssigneeOption = { id: string; name: string; email: string };
-
-const PRIORITIES = ["low", "medium", "high", "critical"] as const;
-const STATUSES = ["backlog", "todo", "in_progress", "testing", "done"] as const;
-const TASK_TYPES = ["feature", "bugfix", "chore", "spike", "qa", "devops"] as const;
-
-function statusLabel(status: string) {
-  return status.replace(/_/g, " ");
-}
 
 function entityId(row: { id?: string; _id?: string }) {
   return row.id ?? (row._id != null ? String(row._id) : "");
@@ -28,15 +29,6 @@ function normalizeProject(p: StartupProject & { _id?: string }): StartupProject 
   return { ...p, id: entityId(p) };
 }
 
-function assigneeLabel(task: StartupTask, roster: Map<string, AssigneeOption>) {
-  if (task.assignee?.name) return task.assignee.name;
-  if (task.assignedTo && roster.has(task.assignedTo)) {
-    return roster.get(task.assignedTo)!.name;
-  }
-  if (task.assignedTo) return "Assigned";
-  return "Unassigned";
-}
-
 export function StartupTasks({
   workspaceId,
   persona,
@@ -44,7 +36,8 @@ export function StartupTasks({
   workspaceId: string;
   persona: StartupPersona;
 }) {
-  const canAssign = persona === "product_manager" || persona === "founder";
+  const { user } = useAuth();
+  const canAssign = persona === "team_leader" || persona === "admin_tenant";
   const { activeProjectId, projects: contextProjects, refreshProjects } = useStartupProject();
   const [tasks, setTasks] = useState<StartupTask[]>([]);
   const [projects, setProjects] = useState<StartupProject[]>([]);
@@ -53,6 +46,8 @@ export function StartupTasks({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [view, setView] = useState<"kanban" | "list">("kanban");
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -62,9 +57,22 @@ export function StartupTasks({
   const [status, setStatus] = useState<string>("todo");
   const [taskType, setTaskType] = useState<string>("feature");
 
-  const roster = useMemo(
-    () => new Map(assignees.map((a) => [a.id, a])),
-    [assignees],
+  const canDragTask = useCallback(
+    (task: StartupTask) => {
+      if (canAssign) return true;
+      if (!user?.id) return false;
+      return task.assignedTo === user.id || task.assignee?.id === user.id;
+    },
+    [canAssign, user?.id],
+  );
+
+  const canCommentOnTask = useCallback(
+    (task: StartupTask) => {
+      if (canAssign) return true;
+      if (!user?.id) return false;
+      return task.assignedTo === user.id || task.assignee?.id === user.id;
+    },
+    [canAssign, user?.id],
   );
 
   const load = useCallback(async () => {
@@ -84,17 +92,16 @@ export function StartupTasks({
         const normalizedProjects = p.projects.map(normalizeProject);
         const roster = m.members
           .map((row) => {
-            const user = row.user as { id?: string; _id?: string; name: string; email: string };
-            const id = entityId(user);
+            const u = row.user as { id?: string; _id?: string; name: string; email: string };
+            const id = entityId(u);
             if (!id) return null;
-            return { id, name: user.name, email: user.email };
+            return { id, name: u.name, email: u.email };
           })
           .filter((x): x is AssigneeOption => x !== null);
         setTasks(t.tasks);
         setProjects(normalizedProjects);
         setAssignees(roster);
-        const defaultProject =
-          activeProjectId || normalizedProjects[0]?.id || "";
+        const defaultProject = activeProjectId || normalizedProjects[0]?.id || "";
         setProjectId((prev) => activeProjectId || prev || defaultProject);
         setAssignedTo((prev) => prev || roster[0]?.id || "");
       } else {
@@ -108,7 +115,7 @@ export function StartupTasks({
     } finally {
       setLoading(false);
     }
-  }, [workspaceId, persona, canAssign, activeProjectId, refreshProjects]);
+  }, [workspaceId, canAssign, activeProjectId, refreshProjects]);
 
   useEffect(() => {
     if (activeProjectId) setProjectId(activeProjectId);
@@ -118,6 +125,11 @@ export function StartupTasks({
   useEffect(() => {
     load();
   }, [load]);
+
+  const selectedTask = useMemo(
+    () => tasks.find((t) => t.id === selectedTaskId) ?? null,
+    [tasks, selectedTaskId],
+  );
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -165,6 +177,28 @@ export function StartupTasks({
     }
   }
 
+  async function moveTask(taskId: string, nextStatus: TaskStatus) {
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task || task.status === nextStatus) return;
+    if (!canDragTask(task)) {
+      notify.warning("You can only move tasks assigned to you");
+      return;
+    }
+    setSaving(true);
+    try {
+      const { task: updated } = await api.startup.updateTask(workspaceId, taskId, {
+        status: nextStatus,
+      });
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      notify.success(`Moved to ${statusLabel(nextStatus)}`);
+    } catch (err) {
+      notify.error(formatErrorMessage(err, "Could not update task"));
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function patchTask(taskId: string, body: Record<string, unknown>) {
     setSaving(true);
     try {
@@ -175,23 +209,62 @@ export function StartupTasks({
     }
   }
 
+  async function addComment(taskId: string, body: string) {
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task || !canCommentOnTask(task)) {
+      notify.warning("You can only comment on tasks assigned to you");
+      return;
+    }
+    try {
+      const { task: updated } = await api.startup.addTaskComment(workspaceId, taskId, { body });
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      notify.success("Comment posted");
+    } catch (err) {
+      notify.error(formatErrorMessage(err, "Could not post comment"));
+      throw err;
+    }
+  }
+
   if (loading) return <StartupLoading />;
 
   return (
     <div className="space-y-6">
       <StartupPageHeader
         eyebrow="Tasks"
-        title={persona === "developer" ? "My tasks" : "All tasks"}
+        title={persona === "member" ? "My tasks" : "All tasks"}
         description={
           canAssign
-            ? "Create work and assign it to developers and tech leads on your team."
-            : persona === "developer"
-              ? "All tasks on projects your PM assigned you to. Use My projects for the full brief, links, and milestones."
+            ? "Assign work to your team and track progress on the Kanban board."
+            : persona === "member"
+              ? "Move your tasks across To do, In progress, and Finished. Updates sync to sprints and roadmap KPIs."
               : "Assigned work with priorities and status."
         }
       />
 
-      {canAssign ? (
+      {tasks.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={view === "kanban" ? "default" : "outline"}
+            onClick={() => setView("kanban")}
+          >
+            Kanban board
+          </Button>
+          {canAssign ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={view === "list" ? "default" : "outline"}
+              onClick={() => setView("list")}
+            >
+              List & assign
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {canAssign && view === "list" ? (
         projects.length === 0 ? (
           <Panel>
             <p className="text-sm text-muted-foreground">
@@ -201,8 +274,8 @@ export function StartupTasks({
         ) : assignees.length === 0 ? (
           <Panel>
             <p className="text-sm text-muted-foreground">
-              Invite a <strong>Developer / Tech Lead</strong> to this workspace (max 4 members)
-              before assigning tasks.
+              Invite a <strong>Developer / Tech Lead</strong> to this workspace before assigning
+              tasks.
             </p>
           </Panel>
         ) : (
@@ -234,7 +307,7 @@ export function StartupTasks({
                   id="task-description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Acceptance criteria, links, context, or notes for the assignee…"
+                  placeholder="Acceptance criteria, links, context…"
                   rows={4}
                 />
               </div>
@@ -267,7 +340,7 @@ export function StartupTasks({
                 >
                   {assignees.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} · Developer / Tech Lead
+                      {a.name}
                     </option>
                   ))}
                 </select>
@@ -280,7 +353,7 @@ export function StartupTasks({
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                 >
-                  {PRIORITIES.map((p) => (
+                  {TASK_PRIORITIES.map((p) => (
                     <option key={p} value={p}>
                       {p}
                     </option>
@@ -295,7 +368,7 @@ export function StartupTasks({
                   value={status}
                   onChange={(e) => setStatus(e.target.value)}
                 >
-                  {STATUSES.map((s) => (
+                  {TASK_STATUSES.map((s) => (
                     <option key={s} value={s}>
                       {statusLabel(s)}
                     </option>
@@ -318,10 +391,7 @@ export function StartupTasks({
                 </select>
               </div>
               <div className="flex items-end sm:col-span-2 lg:col-span-3">
-                <Button
-                  type="submit"
-                  disabled={saving || !title.trim() || !projectId || (canAssign && !assignedTo)}
-                >
+                <Button type="submit" disabled={saving || !title.trim() || !projectId || !assignedTo}>
                   {saving ? "Saving…" : "Assign task"}
                 </Button>
               </div>
@@ -333,11 +403,24 @@ export function StartupTasks({
       {tasks.length === 0 ? (
         <StartupEmpty
           message={
-            persona === "developer"
+            persona === "member"
               ? "No tasks assigned to you yet."
-              : "No tasks yet. Use the form above to assign work."
+              : "No tasks yet. Switch to List & assign to create work."
           }
         />
+      ) : view === "kanban" || !canAssign ? (
+        <Panel title="Project Kanban">
+          <StartupTaskKanban
+            tasks={tasks}
+            saving={saving}
+            canDragTask={canDragTask}
+            canCommentOnTask={canCommentOnTask}
+            selectedTaskId={selectedTaskId}
+            onSelectTask={setSelectedTaskId}
+            onMoveTask={(taskId, nextStatus) => void moveTask(taskId, nextStatus)}
+            onAddComment={addComment}
+          />
+        </Panel>
       ) : (
         <ul className="space-y-2">
           {tasks.map((t) => (
@@ -345,61 +428,46 @@ export function StartupTasks({
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{t.title}</p>
-                  <StartupProjectMeta projectId={t.projectId} className="mt-1" />
                   {t.description ? (
                     <p className="mt-2 text-sm text-muted-foreground whitespace-pre-wrap line-clamp-4">
                       {t.description}
                     </p>
                   ) : null}
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {t.priority ?? "medium"} · {t.taskType ?? "feature"} ·{" "}
-                    {statusLabel(t.status)}
+                  <p className="mt-1 text-xs text-muted-foreground capitalize">
+                    {t.priority ?? "medium"} · {t.taskType ?? "feature"} · {statusLabel(t.status)}
                   </p>
-                  {!canAssign ? (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Assigned to: {assigneeLabel(t, roster)}
-                    </p>
-                  ) : null}
                 </div>
-                {canAssign ? (
-                  <div className="flex flex-wrap gap-2 sm:w-auto sm:min-w-[280px]">
-                    <select
-                      className="h-9 min-w-[140px] flex-1 rounded-md border border-input bg-background px-2 text-sm"
-                      value={t.assignedTo ?? ""}
-                      disabled={saving}
-                      onChange={(e) =>
-                        void patchTask(t.id, {
-                          assignedTo: e.target.value || null,
-                        })
-                      }
-                      aria-label="Reassign task"
-                    >
-                      <option value="">Unassigned</option>
-                      {assignees.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="h-9 min-w-[120px] rounded-md border border-input bg-background px-2 text-sm"
-                      value={t.status}
-                      disabled={saving}
-                      onChange={(e) => void patchTask(t.id, { status: e.target.value })}
-                      aria-label="Task status"
-                    >
-                      {STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {statusLabel(s)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : (
-                  <span className="text-xs capitalize text-muted-foreground">
-                    {statusLabel(t.status)}
-                  </span>
-                )}
+                <div className="flex flex-wrap gap-2 sm:min-w-[280px]">
+                  <select
+                    className="h-9 min-w-[140px] flex-1 rounded-md border border-input bg-background px-2 text-sm"
+                    value={t.assignedTo ?? ""}
+                    disabled={saving}
+                    onChange={(e) =>
+                      void patchTask(t.id, { assignedTo: e.target.value || null })
+                    }
+                    aria-label="Reassign task"
+                  >
+                    <option value="">Unassigned</option>
+                    {assignees.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="h-9 min-w-[120px] rounded-md border border-input bg-background px-2 text-sm"
+                    value={t.status}
+                    disabled={saving}
+                    onChange={(e) => void patchTask(t.id, { status: e.target.value })}
+                    aria-label="Task status"
+                  >
+                    {TASK_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {statusLabel(s)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </Panel>
           ))}

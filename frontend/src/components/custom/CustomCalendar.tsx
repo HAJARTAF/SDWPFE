@@ -152,8 +152,8 @@ export function CustomCalendar({
           >
             {dayEvents.length === 0 ? (
               <p className="py-12 text-center text-sm text-muted-foreground">
-                No events or deadlines on this day — add an event, set task due dates, or create a project to
-                see it here.
+                No events or deadlines on this day — add an event, set task due dates, or create a
+                project to see it here.
               </p>
             ) : (
               <ul className="space-y-3">
@@ -185,7 +185,9 @@ export function CustomCalendar({
                           .join(" · ")}
                       </p>
                       {e.description ? (
-                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{e.description}</p>
+                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                          {e.description}
+                        </p>
                       ) : null}
                     </div>
                   </li>

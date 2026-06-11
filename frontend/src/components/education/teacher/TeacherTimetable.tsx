@@ -90,8 +90,7 @@ export function TeacherTimetable({ workspaceId }: { workspaceId?: string }) {
     });
   }, [timetable, hub.upcomingSessions]);
   const gridScrollRef = useRef<HTMLDivElement>(null);
-  const teacherLabel =
-    timetable?.teacherDisplayName?.trim() || user?.name?.trim() || "You";
+  const teacherLabel = timetable?.teacherDisplayName?.trim() || user?.name?.trim() || "You";
   const noCoursesAssigned = !canManageAllCourses && teachingCourses.length === 0;
   const todayKey = todayDayKey();
   const { gridStart, gridEnd } = useMemo(() => computeGridRange(slots), [slots]);

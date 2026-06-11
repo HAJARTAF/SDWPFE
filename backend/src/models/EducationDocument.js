@@ -29,7 +29,24 @@ const educationDocumentSchema = new mongoose.Schema(
     mimeType: { type: String },
     size: { type: Number },
     uploadedBy: { type: String, trim: true, maxlength: 120 },
+    uploadedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null, index: true },
     uploadedByRole: { type: String, enum: ["teacher", "administration", "system"], default: "teacher" },
+    destinationType: {
+      type: String,
+      enum: [
+        "entire_department",
+        "grade",
+        "class",
+        "group",
+        "student",
+        "parent",
+        "multiple_classes",
+        "multiple_groups",
+      ],
+      default: "class",
+      index: true,
+    },
+    destinationIds: [{ type: mongoose.Schema.Types.ObjectId, default: [] }],
     assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: "EducationAssignment", default: null },
     classAssignmentId: { type: mongoose.Schema.Types.ObjectId, default: null },
   },
@@ -37,6 +54,7 @@ const educationDocumentSchema = new mongoose.Schema(
 );
 
 educationDocumentSchema.index({ workspaceId: 1, studentId: 1, course: 1 });
+educationDocumentSchema.index({ workspaceId: 1, classDocumentId: 1, destinationType: 1 });
 
 educationDocumentSchema.set("toJSON", {
   virtuals: true,

@@ -20,7 +20,10 @@ export function StartupInvestorOverview({ hub }: { hub: StartupHub }) {
       <div className="grid gap-3 sm:grid-cols-3">
         <StartupStatCard label="Active products" value={hub.stats.projectCount} />
         <StartupStatCard label="Avg completion" value={`${completion}%`} />
-        <StartupStatCard label="Successful releases" value={hub.recentDeployments.filter((d) => d.deploymentStatus === "success").length} />
+        <StartupStatCard
+          label="Successful releases"
+          value={hub.recentDeployments.filter((d) => d.deploymentStatus === "success").length}
+        />
       </div>
       <Panel title="Upcoming milestones">
         {hub.roadmap.length === 0 ? (

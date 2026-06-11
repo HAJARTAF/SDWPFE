@@ -11,6 +11,7 @@ import {
   provisionEmployee,
   updateEmployee,
   deleteEmployee,
+  getEmployeeHistory,
   getMyProfile,
   updateMyProfile,
   listAttendance,
@@ -29,6 +30,8 @@ import {
   archiveDocument,
   listRecruitments,
   createRecruitment,
+  updateRecruitment,
+  deleteRecruitment,
   listCandidates,
   createCandidate,
   updateCandidate,
@@ -43,12 +46,14 @@ import {
   listAnnouncements,
   createAnnouncement,
   listMeetings,
+  getMeeting,
   createMeeting,
   listDepartments,
   createDepartment,
   listNotifications,
+  getNotificationDetail,
   markNotificationsRead,
-  getAnalytics,
+  searchHr,
   listAuditEvents,
 } from "../controllers/hrController.js";
 
@@ -57,7 +62,7 @@ const router = Router({ mergeParams: true });
 router.use(protect, extractTenant, requireTenant, loadWorkspace, requireWorkspaceMember);
 
 router.get("/hub", asyncHandler(getHub));
-router.get("/analytics", asyncHandler(getAnalytics));
+router.get("/search", asyncHandler(searchHr));
 router.get("/audit", asyncHandler(listAuditEvents));
 
 router.get("/employees", asyncHandler(listEmployees));
@@ -65,6 +70,7 @@ router.post("/employees", asyncHandler(createEmployee));
 router.post("/employees/provision", asyncHandler(provisionEmployee));
 router.patch("/employees/:employeeId", asyncHandler(updateEmployee));
 router.delete("/employees/:employeeId", asyncHandler(deleteEmployee));
+router.get("/employees/:employeeId/history", asyncHandler(getEmployeeHistory));
 router.get("/profile", asyncHandler(getMyProfile));
 router.patch("/profile", asyncHandler(updateMyProfile));
 
@@ -88,6 +94,8 @@ router.post("/documents/:documentId/archive", asyncHandler(archiveDocument));
 
 router.get("/recruitment", asyncHandler(listRecruitments));
 router.post("/recruitment", asyncHandler(createRecruitment));
+router.patch("/recruitment/:recruitmentId", asyncHandler(updateRecruitment));
+router.delete("/recruitment/:recruitmentId", asyncHandler(deleteRecruitment));
 router.get("/candidates", asyncHandler(listCandidates));
 router.post("/candidates", asyncHandler(createCandidate));
 router.patch("/candidates/:candidateId", asyncHandler(updateCandidate));
@@ -107,12 +115,14 @@ router.get("/announcements", asyncHandler(listAnnouncements));
 router.post("/announcements", asyncHandler(createAnnouncement));
 
 router.get("/meetings", asyncHandler(listMeetings));
+router.get("/meetings/:meetingId", asyncHandler(getMeeting));
 router.post("/meetings", asyncHandler(createMeeting));
 
 router.get("/departments", asyncHandler(listDepartments));
 router.post("/departments", asyncHandler(createDepartment));
 
 router.get("/notifications", asyncHandler(listNotifications));
+router.get("/notifications/:notificationId", asyncHandler(getNotificationDetail));
 router.post("/notifications/read", asyncHandler(markNotificationsRead));
 
 export default router;

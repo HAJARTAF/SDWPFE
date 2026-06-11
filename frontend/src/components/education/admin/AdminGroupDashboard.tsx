@@ -143,28 +143,68 @@ export function AdminGroupDashboard({
       {tab === "attendance" && (
         <Panel
           title="Attendance"
-          subtitle={`Rate ${data.attendance.summary.rate}% · ${data.attendance.summary.absences} absences`}
+          subtitle={`${data.attendance.summary.rate}% rate · P ${data.attendance.summary.present ?? 0} · A ${data.attendance.summary.absences ?? 0} · L ${data.attendance.summary.late ?? 0} · J ${data.attendance.summary.justified ?? 0}`}
         >
-          <ul className="max-h-80 space-y-1 overflow-y-auto text-sm">
-            {(
-              data.attendance.records as Array<{
-                date: string;
-                course: string;
-                status: string;
-                studentId: string;
-              }>
-            )
-              .slice(0, 40)
-              .map((r, i) => (
-                <li
-                  key={i}
-                  className="flex justify-between rounded border border-border/40 px-2 py-1"
-                >
-                  <span>{r.course}</span>
-                  <Badge variant="outline">{r.status}</Badge>
-                </li>
-              ))}
-          </ul>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                  <th className="py-2 pr-3">Student</th>
+                  <th className="py-2 pr-3">Date</th>
+                  <th className="py-2 pr-3">Course</th>
+                  <th className="py-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(
+                  data.attendance.records as Array<{
+                    id?: string;
+                    date: string;
+                    course: string;
+                    status: string;
+                    displayStatus?: string;
+                    studentId: string;
+                    studentName?: string;
+                    justified?: boolean;
+                  }>
+                ).length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-4 text-muted-foreground">
+                      No attendance marked yet. Teachers record present / absent / late / justified
+                      in their Attendance view.
+                    </td>
+                  </tr>
+                ) : (
+                  (
+                    data.attendance.records as Array<{
+                      id?: string;
+                      date: string;
+                      course: string;
+                      status: string;
+                      displayStatus?: string;
+                      studentId: string;
+                      studentName?: string;
+                    }>
+                  )
+                    .slice(0, 80)
+                    .map((r, i) => (
+                      <tr key={r.id ?? i} className="border-b border-border/50">
+                        <td className="py-2 pr-3 font-medium">{r.studentName ?? r.studentId}</td>
+                        <td className="py-2 pr-3 text-muted-foreground">
+                          {format(new Date(r.date), "MMM d, yyyy")}
+                        </td>
+                        <td className="py-2 pr-3">{r.course}</td>
+                        <td className="py-2 capitalize">
+                          {r.displayStatus === "justified" || r.status === "excused"
+                            ? "Justified"
+                            : r.status}
+                        </td>
+                      </tr>
+                    ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </Panel>
       )}
 

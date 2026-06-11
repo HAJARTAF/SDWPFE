@@ -20,10 +20,26 @@ export function CustomAnalytics({
   }
 
   const statCards = [
-    { label: "Completed", value: String(analytics?.tasksCompleted ?? stats.tasksCompleted), hint: "tasks done" },
-    { label: "Overdue", value: String(analytics?.tasksOverdue ?? stats.tasksOverdue), hint: "needs action" },
-    { label: "Active members", value: String(analytics?.activeMembers ?? stats.membersCount), hint: "logged this week" },
-    { label: "Pending approvals", value: String(analytics?.pendingApprovals ?? 0), hint: "awaiting review" },
+    {
+      label: "Completed",
+      value: String(analytics?.tasksCompleted ?? stats.tasksCompleted),
+      hint: "tasks done",
+    },
+    {
+      label: "Overdue",
+      value: String(analytics?.tasksOverdue ?? stats.tasksOverdue),
+      hint: "needs action",
+    },
+    {
+      label: "Active members",
+      value: String(analytics?.activeMembers ?? stats.membersCount),
+      hint: "logged this week",
+    },
+    {
+      label: "Pending approvals",
+      value: String(analytics?.pendingApprovals ?? 0),
+      hint: "awaiting review",
+    },
   ];
 
   return (

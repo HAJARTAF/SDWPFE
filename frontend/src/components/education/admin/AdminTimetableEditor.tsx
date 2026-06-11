@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
+import { FileDown, Plus, Save, Trash2 } from "lucide-react";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type ScheduleSlot } from "@/lib/api";
 import { AdminWorkspaceSelector, flattenClassOptions } from "./AdminWorkspaceSelector";
 import { useAdminEducation } from "@/modules/education/admin/useAdminEducation";
+import { exportTimetablePdf } from "@/modules/education/admin/exportTimetablePdf";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const TYPES = [
@@ -128,6 +129,15 @@ export function AdminTimetableEditor({
               disabled={isOffline || saving}
             >
               <Save className="mr-1 h-4 w-4" /> {saving ? "Saving…" : "Save timetable"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isOffline || !slots.some((s) => s.subject?.trim())}
+              onClick={() => exportTimetablePdf(groupName || "Class schedule", slots)}
+            >
+              <FileDown className="mr-1 h-4 w-4" /> Export PDF
             </Button>
           </div>
           <div className="space-y-3">

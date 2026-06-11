@@ -2,12 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateEducationHubs } from "@/modules/education/educationSync";
 import { format } from "date-fns";
-import { toast } from "sonner";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { api, ApiClientError, type EducationRequestRow } from "@/lib/api";
+import { api, type EducationRequestRow } from "@/lib/api";
+import { formatErrorMessage, notify } from "@/lib/feedback";
 import { cn } from "@/lib/utils";
 
 const STATUS_STYLE: Record<string, string> = {
@@ -62,20 +62,13 @@ export function AdminRequests({ workspaceId }: { workspaceId?: string }) {
         declined: "Declined",
         under_review: "Marked under review",
       };
-      toast.success(labels[status]);
+      notify.success(labels[status], { id: "request-review" });
       setSelected(request);
       setNote(request.reviewerNote ?? "");
       await load();
       await invalidateEducationHubs(queryClient, workspaceId);
     } catch (err) {
-      const msg =
-        err instanceof ApiClientError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Could not update this request.";
-      setError(msg);
-      toast.error(msg);
+      setError(formatErrorMessage(err, "Could not update this request."));
     } finally {
       setBusy(false);
     }

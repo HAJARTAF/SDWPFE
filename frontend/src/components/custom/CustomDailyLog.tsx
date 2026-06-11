@@ -8,13 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Panel } from "@/components/dashboard/widgets";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
 import { useCustomProductivity } from "@/modules/custom/useCustomProductivity";
 import type { WorkspaceRole } from "@/lib/api";
@@ -86,7 +80,9 @@ export function CustomDailyLog({
       if (err instanceof ApiClientError) {
         const detailMsg =
           err.details && typeof err.details === "object"
-            ? Object.values(err.details as Record<string, string>).filter(Boolean).join(" · ")
+            ? Object.values(err.details as Record<string, string>)
+                .filter(Boolean)
+                .join(" · ")
             : "";
         toast.error(detailMsg || err.message);
       } else {

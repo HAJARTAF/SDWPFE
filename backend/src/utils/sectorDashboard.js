@@ -3,6 +3,7 @@
  * Keys must match `sidebar[].key` in the frontend sector registry.
  */
 import { WORKSPACE_ROLES } from "./permissions.js";
+import { normalizeSector } from "./roles.js";
 
 const ALL = "*";
 
@@ -12,7 +13,8 @@ const SECTOR_VISIBILITY = {
     [WORKSPACE_ROLES.ADMIN]: ALL,
     [WORKSPACE_ROLES.MANAGER]: [
       "overview", "grades-groups", "students", "professors", "parents", "attendance",
-      "exams", "requests", "calendar", "teacher-timetable", "announcements", "analytics", "documents",
+      "exams", "grades", "grade-validation", "requests", "calendar", "teacher-timetable",
+      "announcements", "analytics", "documents",
     ],
     [WORKSPACE_ROLES.TEACHER]: [
       "overview", "timetable", "assignments", "exams", "students", "attendance",
@@ -32,39 +34,19 @@ const SECTOR_VISIBILITY = {
     ],
   },
 
-  architecture: {
-    [WORKSPACE_ROLES.OWNER]: ALL,
-    [WORKSPACE_ROLES.ADMIN]: ALL,
-    [WORKSPACE_ROLES.MANAGER]: [
-      "overview", "projects", "plans", "tasks", "revisions", "site-progress",
-      "calendar", "messages", "materials", "notifications", "clients", "analytics",
-    ],
-    [WORKSPACE_ROLES.MEMBER]: [
-      "overview", "projects", "plans", "tasks", "revisions", "site-progress",
-      "calendar", "messages", "materials", "notifications",
-    ],
-    [WORKSPACE_ROLES.VIEWER]: [
-      "overview", "projects", "plans", "calendar", "messages", "revisions",
-    ],
-    [WORKSPACE_ROLES.STUDENT]: ["overview", "calendar", "messages"],
-    [WORKSPACE_ROLES.TEACHER]: [
-      "overview", "projects", "plans", "site-progress", "calendar", "messages", "notifications",
-    ],
-  },
-
   startup: {
     [WORKSPACE_ROLES.OWNER]: ALL,
     [WORKSPACE_ROLES.ADMIN]: ALL,
     [WORKSPACE_ROLES.MANAGER]: [
-      "overview", "roadmap", "projects", "team", "meetings", "funding",
-      "kpi", "reports", "deployments", "analytics", "messages", "notifications",
+      "overview", "roadmap", "projects", "team", "meetings", "sprints", "tasks", "bugs",
+      "kpi", "reports", "messages", "notifications",
     ],
     [WORKSPACE_ROLES.MEMBER]: [
-      "overview", "tasks", "sprints", "bugs", "deployments", "specs", "docs", "daily-log",
-      "messages", "notifications",
+      "overview", "roadmap", "projects", "tasks", "sprints", "bugs", "meetings", "specs", "docs",
+      "daily-log", "messages", "notifications",
     ],
     [WORKSPACE_ROLES.VIEWER]: [
-      "overview", "roadmap", "milestones", "kpi", "releases", "reports", "messages",
+      "overview", "roadmap", "milestones", "kpi", "reports", "messages",
     ],
   },
 
@@ -84,7 +66,6 @@ const SECTOR_VISIBILITY = {
       "requests",
       "meetings",
       "calendar",
-      "analytics",
       "notifications",
       "settings",
     ],
@@ -114,17 +95,17 @@ const SECTOR_VISIBILITY = {
     [WORKSPACE_ROLES.OWNER]: ALL,
     [WORKSPACE_ROLES.ADMIN]: ALL,
     [WORKSPACE_ROLES.MANAGER]: [
-      "overview", "projects", "project-detail", "board", "tasks", "calendar",
+      "overview", "roadmap", "projects", "project-detail", "board", "tasks", "calendar",
       "team-activity", "member-calendars", "approvals", "team", "documents", "resources",
       "messages", "analytics", "notifications", "widgets", "settings",
     ],
     [WORKSPACE_ROLES.MEMBER]: [
-      "overview", "my-tasks", "projects", "project-detail", "board", "my-calendar",
+      "overview", "roadmap", "my-tasks", "projects", "project-detail", "board", "my-calendar",
       "daily-log", "documents", "resources", "messages", "notifications",
     ],
     [WORKSPACE_ROLES.STUDENT]: ["overview", "my-tasks", "my-calendar", "messages"],
     [WORKSPACE_ROLES.VIEWER]: [
-      "overview", "projects", "project-detail", "calendar", "documents", "resources", "messages",
+      "overview", "roadmap", "projects", "project-detail", "calendar", "documents", "resources", "messages",
     ],
     [WORKSPACE_ROLES.TEACHER]: [
       "overview", "my-tasks", "projects", "board", "my-calendar", "daily-log", "messages",
@@ -143,20 +124,12 @@ export const SECTOR_ROLE_LABELS = {
     student: "Student",
     viewer: "Parent / Observer",
   },
-  architecture: {
-    owner: "Principal",
-    admin: "Office admin",
-    manager: "Project manager",
-    member: "Architect",
-    student: "Intern",
-    viewer: "Client",
-  },
   startup: {
-    owner: "Founder / CEO",
-    admin: "Founder / CEO",
-    manager: "Team leader",
+    owner: "Administration Tenant",
+    admin: "Administration Tenant",
+    manager: "Team Leader",
     member: "Member",
-    viewer: "Viewer",
+    viewer: "Client",
   },
   hr: {
     owner: "Head of People",
@@ -180,8 +153,7 @@ export const SECTOR_ROLE_LABELS = {
  * @returns {string[] | ["*"]}
  */
 function resolveSector(sector) {
-  if (sector === "engineering" || sector === "architecture" || sector === "design") return "custom";
-  return sector;
+  return normalizeSector(sector);
 }
 
 export function getSectorDashboardVisibility(sector, workspaceRole) {

@@ -32,7 +32,14 @@ import {
   computeExamGradeTable,
   computeGradeSummary,
 } from "../utils/educationHelpers.js";
-import { getDescendantWorkspaceIds, getTeacherScheduleAccess, normalizeScheduleInput } from "./educationAdminService.js";
+import {
+  buildHierarchy,
+  getDescendantWorkspaceIds,
+  getTeacherScheduleAccess,
+  normalizeScheduleInput,
+} from "./educationAdminService.js";
+import { resolveEducationRootWorkspaceId } from "./educationSyncService.js";
+import { slotMatchesTeacher, filterTimetableForTeacher } from "../utils/timetableTeacherMatch.js";
 
 function withId(doc) {
   if (!doc) return doc;
@@ -53,59 +60,8 @@ function endOfDay(d) {
   return x;
 }
 
-function normalizeCourseKey(value) {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase();
-}
-
 /** Whether a timetable slot belongs to this teacher (assigned courses + name + exam responsibility). */
-export function slotMatchesTeacher(
-  slot,
-  teachingCourses,
-  canManageAll,
-  teacherName,
-  teacherUserId
-) {
-  if (canManageAll || teachingCourses === null) return true;
-
-  if (
-    teacherUserId &&
-    slot.teacherUserId &&
-    String(slot.teacherUserId) === String(teacherUserId)
-  ) {
-    return true;
-  }
-
-  const prof = normalizeCourseKey(slot.professorName);
-  const name = normalizeCourseKey(teacherName);
-  if (prof && name && (prof.includes(name) || name.includes(prof))) return true;
-
-  // No course filter yet — show the class timetable instead of an empty dashboard
-  if (!teachingCourses?.length) return true;
-
-  const courseSet = new Set(teachingCourses.map((c) => normalizeCourseKey(c)));
-  const subject = normalizeCourseKey(slot.subject || slot.title);
-
-  if (subject && courseSet.has(subject)) return true;
-  for (const c of courseSet) {
-    if (c && subject && (subject.includes(c) || c.includes(subject))) return true;
-  }
-  return false;
-}
-
-/** Filter class timetable to sessions for this teacher's assigned courses only. */
-export function filterTimetableForTeacher(
-  slots,
-  teachingCourses,
-  canManageAll,
-  teacherName,
-  teacherUserId
-) {
-  return slots.filter((s) =>
-    slotMatchesTeacher(s, teachingCourses, canManageAll, teacherName, teacherUserId)
-  );
-}
+export { slotMatchesTeacher, filterTimetableForTeacher } from "../utils/timetableTeacherMatch.js";
 
 /** All class workspaces where this teacher is enrolled (may teach multiple groups). */
 export async function resolveTeacherClassWorkspaces(tenantId, anchorWorkspaceId, teacherUserId) {
@@ -308,6 +264,7 @@ export async function buildTeacherHub(req, scope, filters) {
 
   const students = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
   const studentIds = students.map((s) => s.userId);
+  const studentNames = Object.fromEntries(students.map((s) => [String(s.userId), s.name]));
 
   const [
     classAssignments,
@@ -323,6 +280,7 @@ export async function buildTeacherHub(req, scope, filters) {
     studentNotes,
     timetable,
     documentCenter,
+    announcementHistory,
   ] = await Promise.all([
     ClassAssignment.find(assignmentFilter).sort({ deadline: 1 }).lean(),
     ClassExam.find(examFilter).sort({ scheduledAt: 1 }).lean(),
@@ -375,7 +333,18 @@ export async function buildTeacherHub(req, scope, filters) {
       teacherName,
       teacherUserId: req.user._id,
     }),
-    buildTeacherDocumentCenter(scope, { teachingCourses, canManageAll }),
+    buildTeacherDocumentCenter(scope, {
+      teachingCourses,
+      canManageAll,
+      teacherUserId: req.user._id,
+    }),
+    EducationAnnouncement.find({
+      ...scope,
+      createdBy: req.user._id,
+    })
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .lean(),
   ]);
 
   const visibleAnnouncements = announcements;
@@ -438,6 +407,35 @@ export async function buildTeacherHub(req, scope, filters) {
     (g) => g.validationStatus === "pending"
   ).length;
   const gradesApproved = grades.filter((g) => g.validationStatus === "approved").length;
+  const activityHistory = [
+    ...records.slice(0, 30).map((r) => ({
+      id: `attendance-${r._id}`,
+      type: "attendance",
+      action: "Attendance created",
+      title: r.sessionTitle || r.course,
+      user: teacherName,
+      at: r.updatedAt || r.createdAt || r.date,
+    })),
+    ...documentCenter.documents.slice(0, 30).map((d) => ({
+      id: `document-${d.id}`,
+      type: "document",
+      action: "Resource uploaded",
+      title: d.title,
+      user: d.uploadedBy || teacherName,
+      at: d.createdAt || d.uploadedAt,
+    })),
+    ...announcementHistory.slice(0, 30).map((a) => ({
+      id: `announcement-${a._id}`,
+      type: "announcement",
+      action: a.status === "archived" ? "Announcement archived" : "Announcement published",
+      title: a.title,
+      user: teacherName,
+      at: a.updatedAt || a.createdAt,
+    })),
+  ]
+    .filter((a) => a.at)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))
+    .slice(0, 40);
 
   const noteStudentIds = [...new Set(studentNotes.map((n) => String(n.studentId)))];
   const noteStudents = noteStudentIds.length
@@ -493,13 +491,17 @@ export async function buildTeacherHub(req, scope, filters) {
     pendingAssignments: withId(pendingAssignments.slice(0, 6)),
     submissionsToReview: withId(pendingReview.slice(0, 10)),
     recentAnnouncements: withId(visibleAnnouncements.slice(0, 5)),
+    announcementHistory: withId(announcementHistory),
     assignmentAnalytics: assignmentStats,
     classAssignments: withId(classAssignments),
     classExams: examsWithTables,
     events: withId(events),
     announcements: withId(visibleAnnouncements),
     attendance: {
-      records: withId(records),
+      records: withId(records).map((r) => ({
+        ...r,
+        studentName: studentNames[String(r.studentId)] ?? "Student",
+      })),
       summary: {
         rate: analytics.attendanceRate ?? 0,
         absences: records.filter((r) => r.status === "absent").length,
@@ -545,16 +547,62 @@ export async function buildTeacherHub(req, scope, filters) {
       reviewedAt: r.reviewedAt,
     })),
     notifications: withId(notifications),
+    activityHistory,
+  };
+}
+
+/** Grades / groups available when publishing a document to a destination. */
+export async function buildDocumentDestinations(scope, canManageAll) {
+  const ws = await Workspace.findOne({ _id: scope.workspaceId, tenantId: scope.tenantId })
+    .select("name type")
+    .lean();
+  const isGroup = ws?.type === "group" || ws?.type === "class";
+
+  if (!canManageAll) {
+    return {
+      canPickDestinations: false,
+      groups: isGroup
+        ? [{ id: String(scope.workspaceId), name: ws?.name ?? "Current class", gradeName: null }]
+        : [],
+      grades: [],
+    };
+  }
+
+  const rootId = await resolveEducationRootWorkspaceId(scope.tenantId, scope.workspaceId);
+  const hierarchy = await buildHierarchy(scope.tenantId, rootId);
+  if (!hierarchy) {
+    return { canPickDestinations: true, groups: [], grades: [] };
+  }
+
+  const groups = [];
+  for (const g of hierarchy.unassignedGroups ?? []) {
+    groups.push({ id: g.id, name: g.name, gradeName: null });
+  }
+  for (const grade of hierarchy.grades ?? []) {
+    for (const group of grade.groups ?? []) {
+      groups.push({ id: group.id, name: group.name, gradeName: grade.name });
+    }
+  }
+
+  return {
+    canPickDestinations: true,
+    groups,
+    grades: (hierarchy.grades ?? []).map((g) => ({ id: g.id, name: g.name })),
   };
 }
 
 /** Teacher-facing document list (class-level, deduped by classDocumentId). */
-export async function buildTeacherDocumentCenter(scope, { teachingCourses, canManageAll }) {
+export async function buildTeacherDocumentCenter(scope, { teachingCourses, canManageAll, teacherUserId }) {
+  const subtreeIds = await getDescendantWorkspaceIds(scope.workspaceId, scope.tenantId);
+  const workspaceIds = [...new Set([String(scope.workspaceId), ...subtreeIds.map(String)])].map(
+    (id) => new mongoose.Types.ObjectId(id)
+  );
   const filter = {
     tenantId: scope.tenantId,
-    workspaceId: scope.workspaceId,
+    workspaceId: { $in: workspaceIds },
     classDocumentId: { $ne: null },
   };
+  if (!canManageAll && teacherUserId) filter.uploadedByUserId = teacherUserId;
 
   const docs = await EducationDocument.find(filter).sort({ createdAt: -1 }).lean();
   const seen = new Set();

@@ -13,7 +13,11 @@ export function StartupDashboard({
   workspaceId: string;
   sector: string;
 }) {
-  const search = (view: string) => ({ view, ws: workspaceId });
+  const search = (view: string, projectId?: string) => ({
+    view,
+    ws: workspaceId,
+    ...(projectId ? { projectId } : {}),
+  });
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
@@ -25,7 +29,7 @@ export function StartupDashboard({
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StartupStatCard label="Active projects" value={hub.stats.projectCount} />
-        <StartupStatCard label="Active sprints" value={hub.stats.activeSprintCount} />
+        <StartupStatCard label="Open tasks" value={hub.tasksDue.length} />
         <StartupStatCard
           label="Open bugs"
           value={hub.stats.openBugCount}
@@ -35,19 +39,36 @@ export function StartupDashboard({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Active sprints">
-          {hub.activeSprints.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No active sprints.</p>
+        <Panel title="Open tasks">
+          {hub.tasksDue.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No open tasks.</p>
           ) : (
             <ul className="space-y-2">
-              {hub.activeSprints.map((s) => (
-                <li key={s.id} className="flex justify-between text-sm">
-                  <span className="font-medium">{s.sprintName}</span>
-                  <span className="text-muted-foreground">v{s.velocity ?? 0}</span>
+              {hub.tasksDue.slice(0, 8).map((t) => (
+                <li key={t.id} className="flex justify-between gap-2 text-sm">
+                  <Link
+                    to="/dashboard/$sector"
+                    params={{ sector }}
+                    search={search("tasks", t.projectId)}
+                    className="font-medium text-primary underline-offset-2 hover:underline"
+                  >
+                    {t.title}
+                  </Link>
+                  <span className="text-muted-foreground shrink-0 capitalize">
+                    {t.status.replace(/_/g, " ")}
+                  </span>
                 </li>
               ))}
             </ul>
           )}
+          <Link
+            to="/dashboard/$sector"
+            params={{ sector }}
+            search={search("tasks")}
+            className="mt-3 inline-block text-xs text-primary underline"
+          >
+            Open task board
+          </Link>
         </Panel>
         <Panel title="Recent deployments">
           {hub.recentDeployments.length === 0 ? (

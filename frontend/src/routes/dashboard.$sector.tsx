@@ -27,8 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getSectorConfig } from "@/modules/sectors/registry";
-import { getDesignSidebarForRole } from "@/modules/design/designRoles";
+import { getSectorConfig, normalizeSectorId } from "@/modules/sectors/registry";
 import { getStartupSidebarForRole } from "@/modules/startup/startupRoles";
 import { getHrSidebarForRole } from "@/modules/hr/hrRoles";
 import { getCustomSidebarForRole } from "@/modules/custom/customRoles";
@@ -50,6 +49,7 @@ import {
 } from "@/lib/workspaceNav";
 import { Badge } from "@/components/ui/badge";
 import { WorkspaceSwitcher } from "@/components/workspace/WorkspaceSwitcher";
+import { WorkspaceSearch } from "@/components/dashboard/WorkspaceSearch";
 import { StudentNotificationsDropdown } from "@/components/education/student";
 import { StartupNotificationsDropdown } from "@/components/startup";
 import type { WorkspaceWithAccess } from "@/lib/api";
@@ -73,10 +73,8 @@ const dashboardSearchSchema = z.object({
   groupId: z.string().optional(),
   /** Custom workspace: open Kanban for this project */
   projectId: z.string().optional(),
-  /** Design admin: preview another role's dashboard */
+  /** Preview another role's dashboard (startup, hr, custom) */
   previewRole: z.enum(["manager", "member", "teacher", "student", "viewer"]).optional(),
-  /** Graphic designer: pre-select task in upload center */
-  taskId: z.string().optional(),
 });
 
 export const Route = createFileRoute("/dashboard/$sector")({
@@ -167,7 +165,7 @@ function ProfileMenu({
 
 function DashboardPage() {
   const { sector } = Route.useParams();
-  const { view, ws, groupId, projectId, previewRole } = Route.useSearch();
+  const { view, ws, groupId, projectId, conversation, previewRole } = Route.useSearch();
   const navigate = useNavigate();
   const { user, tenant, loading: authLoading, logout } = useAuth();
 
@@ -178,7 +176,7 @@ function DashboardPage() {
   useEffect(() => {
     if (authLoading || !user || !tenant) return;
     const rawSector = tenant.sector as string;
-    const tenantSector = rawSector === "engineering" ? "custom" : tenant.sector;
+    const tenantSector = normalizeSectorId(rawSector);
     if (tenantSector !== sector) {
       navigate({
         to: "/dashboard/$sector",
@@ -307,23 +305,11 @@ function DashboardPage() {
   );
 
   const effectiveRoleForNav: WorkspaceRole | "tenant-admin" = useMemo(() => {
-    if (
-      (config.id === "design" || config.id === "startup" || config.id === "hr" || config.id === "custom") &&
-      previewRole
-    ) {
+    if ((config.id === "startup" || config.id === "hr" || config.id === "custom") && previewRole) {
       return previewRole;
     }
     return workspaceRole;
   }, [config.id, previewRole, workspaceRole]);
-
-  const designSidebar = useMemo(() => {
-    if (config.id !== "design") return null;
-    return getDesignSidebarForRole(effectiveRoleForNav).map((item) => ({
-      key: item.key,
-      label: item.label,
-      icon: item.icon,
-    }));
-  }, [config.id, effectiveRoleForNav]);
 
   const startupSidebar = useMemo(() => {
     if (config.id !== "startup") return null;
@@ -353,22 +339,32 @@ function DashboardPage() {
   }, [config.id, effectiveRoleForNav]);
 
   const visibleSidebar = useMemo(() => {
-    const base = designSidebar ?? startupSidebar ?? hrSidebar ?? customSidebar ?? config.sidebar;
+    const base = startupSidebar ?? hrSidebar ?? customSidebar ?? config.sidebar;
     return filterSidebarForAccess(base, {
       ...navOpts,
       sectorId: config.id,
       workspaceRole: effectiveRoleForNav,
     });
-  }, [designSidebar, startupSidebar, hrSidebar, customSidebar, config.sidebar, config.id, navOpts, effectiveRoleForNav]);
+  }, [
+    startupSidebar,
+    hrSidebar,
+    customSidebar,
+    config.sidebar,
+    config.id,
+    navOpts,
+    effectiveRoleForNav,
+  ]);
 
   const sidebarForDefaultView = useMemo(
-    () => designSidebar ?? startupSidebar ?? hrSidebar ?? customSidebar ?? config.sidebar,
-    [designSidebar, startupSidebar, hrSidebar, customSidebar, config.sidebar],
+    () => startupSidebar ?? hrSidebar ?? customSidebar ?? config.sidebar,
+    [startupSidebar, hrSidebar, customSidebar, config.sidebar],
   );
 
   const activeWorkspaceId = ws ?? workspace?.id;
 
   const showSettings = canAccessView("settings", navOpts);
+  const settingsInSidebar = visibleSidebar.some((item) => item.key === "settings");
+  const showSettingsFooter = showSettings && !settingsInSidebar;
 
   useEffect(() => {
     if (!ws || !user || wsLoading || !access) return;
@@ -416,8 +412,8 @@ function DashboardPage() {
   ]);
 
   const workspaceContext: WorkspaceContext | undefined = useMemo(() => {
-    if (!workspace || !access || workspaceRole === "tenant-admin") return undefined;
-    const role = workspaceRole as WorkspaceRole;
+    if (!workspace || !access) return undefined;
+    const role = (workspaceRole === "tenant-admin" ? "owner" : workspaceRole) as WorkspaceRole;
     return {
       workspace,
       access,
@@ -495,7 +491,7 @@ function DashboardPage() {
               </SidebarGroup>
             </SidebarContent>
 
-            {showSettings ? (
+            {showSettingsFooter ? (
               <SidebarFooter className="border-t border-sidebar-border">
                 <SidebarMenu>
                   <SidebarMenuItem>
@@ -557,11 +553,18 @@ function DashboardPage() {
                 </Badge>
               ) : null}
 
-              {/* Search */}
-              <div className="relative ml-auto hidden max-w-xs flex-1 md:block">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input placeholder="Search…" className="h-9 pl-8" />
-              </div>
+              {ws ? (
+                <WorkspaceSearch
+                  workspaceId={ws}
+                  sector={config.id}
+                  className="ml-auto hidden max-w-xs flex-1 md:block"
+                />
+              ) : (
+                <div className="relative ml-auto hidden max-w-xs flex-1 md:block">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input placeholder="Search…" className="h-9 pl-8" disabled />
+                </div>
+              )}
 
               {config.id === "education" && workspaceContext?.workspaceRole === "student" && ws ? (
                 <StudentNotificationsDropdown workspaceId={ws} sector={config.id} />
@@ -595,6 +598,7 @@ function DashboardPage() {
                   workspaceContext={workspaceContext}
                   groupId={groupId}
                   projectId={projectId}
+                  conversationId={conversation}
                   previewRole={previewRole}
                   navRole={effectiveRoleForNav}
                 />

@@ -46,10 +46,7 @@ export function EmployeeAttendance({ workspaceId }: { workspaceId: string }) {
     load();
   }, [load]);
 
-  const canClockIn = useMemo(
-    () => !todayRecord?.clockIn,
-    [todayRecord],
-  );
+  const canClockIn = useMemo(() => !todayRecord?.clockIn, [todayRecord]);
   const canClockOut = useMemo(
     () => !!todayRecord?.clockIn && !todayRecord?.clockOut,
     [todayRecord],
@@ -60,9 +57,7 @@ export function EmployeeAttendance({ workspaceId }: { workspaceId: string }) {
     setError(null);
     try {
       const result =
-        action === "in"
-          ? await api.hr.clockIn(workspaceId)
-          : await api.hr.clockOut(workspaceId);
+        action === "in" ? await api.hr.clockIn(workspaceId) : await api.hr.clockOut(workspaceId);
       const record = result.attendance;
       setTodayRecord(record);
       setRows((prev) => {
@@ -118,11 +113,7 @@ export function EmployeeAttendance({ workspaceId }: { workspaceId: string }) {
         <Button onClick={() => clock("in")} disabled={busy || !canClockIn}>
           {busy && canClockIn ? "Clocking in…" : "Clock in"}
         </Button>
-        <Button
-          variant="outline"
-          onClick={() => clock("out")}
-          disabled={busy || !canClockOut}
-        >
+        <Button variant="outline" onClick={() => clock("out")} disabled={busy || !canClockOut}>
           {busy && canClockOut ? "Clocking out…" : "Clock out"}
         </Button>
       </div>

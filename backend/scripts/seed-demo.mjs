@@ -1,5 +1,5 @@
 /**
- * Seed demo tenants for every active sector (education, design, startup, hr, custom).
+ * Seed demo tenants for every active sector (education, startup, hr, custom).
  * Idempotent: safe to run multiple times (skips existing emails).
  *
  * Usage (from repo root):
@@ -25,7 +25,6 @@ import { getSectorDashboardVisibility } from "../src/utils/sectorDashboard.js";
 import { ensurePersonalWorkspace } from "../src/services/personalWorkspaceService.js";
 import { ensureCustomProductivitySeed } from "../src/services/customProductivityService.js";
 import { ensureStartupWorkspaceSeed } from "../src/services/startupWorkspaceSeed.js";
-import { ensureDesignFoundationSeed } from "../src/services/designFoundation/seed.js";
 import { ensureHrWorkspaceSeed } from "../src/services/hrWorkspaceSeed.js";
 
 const DEMO_PASSWORD = "Demo12345!";
@@ -36,12 +35,6 @@ const SECTOR_DEMOS = [
     companyName: "SDW Demo School",
     email: "demo.education@sdw.test",
     name: "Demo Education Admin",
-  },
-  {
-    sector: "design",
-    companyName: "SDW Demo Studio",
-    email: "demo.design@sdw.test",
-    name: "Demo Design Admin",
   },
   {
     sector: "startup",
@@ -239,9 +232,6 @@ async function seedSectorData(sector, tenant, hub, user) {
       return { workspaceId: String(hub._id) };
     case "startup":
       await ensureStartupWorkspaceSeed(ctx);
-      return { workspaceId: String(hub._id) };
-    case "design":
-      await ensureDesignFoundationSeed(ctx);
       return { workspaceId: String(hub._id) };
     case "hr":
       await ensureHrWorkspaceSeed({ tenantId: tenant._id, workspaceId: hub._id });

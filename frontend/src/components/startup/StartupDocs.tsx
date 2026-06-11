@@ -10,13 +10,7 @@ import { StartupPageHeader, StartupEmpty, StartupLoading } from "@/modules/start
 import { useStartupProject } from "@/modules/startup/StartupProjectContext";
 import { StartupProjectMeta } from "./StartupProjectBar";
 
-export function StartupDocs({
-  workspaceId,
-  docType,
-}: {
-  workspaceId: string;
-  docType?: string;
-}) {
+export function StartupDocs({ workspaceId, docType }: { workspaceId: string; docType?: string }) {
   const [documents, setDocuments] = useState<StartupDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [title, setTitle] = useState("");
@@ -97,7 +91,7 @@ export function StartupDocs({
       <StartupPageHeader
         eyebrow="Knowledge"
         title={docType === "product" ? "Product specs" : "Technical documentation"}
-        description="API docs, architecture notes, and specifications."
+        description="API docs, technical notes, and specifications."
       />
       <form onSubmit={handleCreate} className="space-y-3 max-w-lg">
         {!activeProjectId && projects.length > 0 ? (
@@ -120,7 +114,11 @@ export function StartupDocs({
             </select>
           </div>
         ) : null}
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Document title" />
+        <Input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Document title"
+        />
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}

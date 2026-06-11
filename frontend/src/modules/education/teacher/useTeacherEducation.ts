@@ -52,7 +52,13 @@ export function useTeacherEducation(workspaceId?: string) {
   );
 
   const createAnnouncement = useCallback(
-    async (body: { title: string; content: string; pinned?: boolean }) => {
+    async (body: {
+      title: string;
+      content: string;
+      pinned?: boolean;
+      audience?: string;
+      audienceTargets?: Array<{ type: string; workspaceId?: string | null }>;
+    }) => {
       if (!workspaceId || isOffline) {
         throw new ApiClientError("Sign in to a workspace to post announcements.", 400);
       }

@@ -9,9 +9,11 @@ const payrollLineSchema = new mongoose.Schema(
     baseSalary: { type: Number, min: 0, default: 0 },
     bonus: { type: Number, min: 0, default: 0 },
     deductions: { type: Number, min: 0, default: 0 },
+    overtime: { type: Number, min: 0, default: 0 },
+    taxes: { type: Number, min: 0, default: 0 },
     netPay: { type: Number, min: 0, default: 0 },
     paidAt: { type: Date },
-    status: { type: String, enum: ["draft", "generated", "paid"], default: "generated" },
+    status: { type: String, enum: ["draft", "pending", "generated", "paid"], default: "pending" },
   },
   { _id: true },
 );

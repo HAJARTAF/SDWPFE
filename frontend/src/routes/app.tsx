@@ -453,8 +453,8 @@ function InviteUserModal({
 
   const sectorLabel = {
     education: "Education",
-    design: "Custom Workspace",
     startup: "Startup / Tech",
+    hr: "HR",
     custom: "Custom Workspace",
   }[tenantSector];
 

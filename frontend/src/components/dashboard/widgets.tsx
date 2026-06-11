@@ -68,7 +68,8 @@ export function Panel({
 /* -------------------------------------------------------------------------- */
 export function StatCard({ stat }: { stat: StatWidget }) {
   const Icon = stat.icon;
-  const positive = stat.trend >= 0;
+  const showTrend = typeof stat.trend === "number" && Number.isFinite(stat.trend);
+  const positive = showTrend && stat.trend! >= 0;
   return (
     <div className="group relative overflow-hidden rounded-xl border border-border bg-card p-5 transition-all hover:border-[var(--sector-primary)]/40 hover:shadow-sm">
       <div
@@ -85,17 +86,23 @@ export function StatCard({ stat }: { stat: StatWidget }) {
         >
           <Icon className="h-4 w-4" />
         </div>
-        <span
-          className={cn(
-            "inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-xs font-medium",
-            positive
-              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-              : "bg-rose-500/10 text-rose-600 dark:text-rose-400",
-          )}
-        >
-          {positive ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
-          {Math.abs(stat.trend)}%
-        </span>
+        {showTrend ? (
+          <span
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-xs font-medium",
+              positive
+                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                : "bg-rose-500/10 text-rose-600 dark:text-rose-400",
+            )}
+          >
+            {positive ? (
+              <ArrowUpRight className="h-3 w-3" />
+            ) : (
+              <ArrowDownRight className="h-3 w-3" />
+            )}
+            {Math.abs(stat.trend!)}%
+          </span>
+        ) : null}
       </div>
       <div className="mt-4">
         <div className="text-2xl font-semibold tracking-tight">{stat.value}</div>

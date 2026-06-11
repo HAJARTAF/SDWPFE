@@ -40,6 +40,9 @@ const hrEmployeeSchema = new mongoose.Schema(
       enum: ["active", "suspended", "terminated", "on_leave"],
       default: "active",
     },
+    archived: { type: Boolean, default: false, index: true },
+    archivedAt: { type: Date },
+    archivedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     photoUrl: { type: String, default: "" },
     emergencyContact: { type: emergencyContactSchema, default: () => ({}) },
     leaveBalance: {

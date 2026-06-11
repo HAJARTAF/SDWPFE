@@ -32,7 +32,10 @@ export function HrLeaves({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="space-y-6">
-      <HrPageHeader title="Leave management" description="Review and approve employee leave requests." />
+      <HrPageHeader
+        title="Leave management"
+        description="Review and approve employee leave requests."
+      />
       <Panel title="All requests">
         {leaves.length === 0 ? (
           <HrEmpty message="No leave requests yet." />

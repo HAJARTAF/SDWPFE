@@ -2,6 +2,8 @@
  * Responsibilities = what a user is accountable for in a workspace (distinct from permissions).
  * Stored as string keys on UserWorkspaceAccess.responsibilities.
  */
+import { normalizeSector } from "./roles.js";
+
 export const RESPONSIBILITIES = Object.freeze({
   MANAGE_WORKSPACE: "manage_workspace",
   MANAGE_MEMBERS: "manage_members",
@@ -14,9 +16,7 @@ export const RESPONSIBILITIES = Object.freeze({
   MANAGE_SPRINTS: "manage_sprints",
   MANAGE_PAYROLL: "manage_payroll",
   MANAGE_RECRUITMENT: "manage_recruitment",
-  MANAGE_DESIGNS: "manage_designs",
   MANAGE_CLIENTS: "manage_clients",
-  MANAGE_BLUEPRINTS: "manage_blueprints",
   MANAGE_PRODUCT: "manage_product",
   CONTRIBUTE_TASKS: "contribute_tasks",
   VIEW_ANALYTICS: "view_analytics",
@@ -60,7 +60,7 @@ export const RESPONSIBILITY_META = Object.freeze({
   },
   [RESPONSIBILITIES.MANAGE_PROJECTS]: {
     name: "Projects",
-    description: "Own delivery of engineering projects",
+    description: "Own delivery of product and technical projects",
     module: "projects",
   },
   [RESPONSIBILITIES.MANAGE_SPRINTS]: {
@@ -78,20 +78,10 @@ export const RESPONSIBILITY_META = Object.freeze({
     description: "Hiring pipeline and candidates",
     module: "hiring",
   },
-  [RESPONSIBILITIES.MANAGE_DESIGNS]: {
-    name: "Creative delivery",
-    description: "Design assets and creative reviews",
-    module: "content",
-  },
   [RESPONSIBILITIES.MANAGE_CLIENTS]: {
     name: "Client accounts",
     description: "Client communication and validation",
     module: "clients",
-  },
-  [RESPONSIBILITIES.MANAGE_BLUEPRINTS]: {
-    name: "Blueprints",
-    description: "Technical plans and drawings",
-    module: "blueprints",
   },
   [RESPONSIBILITIES.MANAGE_PRODUCT]: {
     name: "Product",
@@ -134,19 +124,6 @@ const SECTOR_RESPONSIBILITIES = {
     member: [RESPONSIBILITIES.CONTRIBUTE_TASKS, RESPONSIBILITIES.MANAGE_ASSIGNMENTS],
     student: [RESPONSIBILITIES.CONTRIBUTE_TASKS],
     viewer: [],
-  },
-  architecture: {
-    owner: Object.values(RESPONSIBILITIES),
-    admin: Object.values(RESPONSIBILITIES),
-    manager: [
-      RESPONSIBILITIES.MANAGE_BLUEPRINTS,
-      RESPONSIBILITIES.MANAGE_CLIENTS,
-      RESPONSIBILITIES.MANAGE_PROJECTS,
-      RESPONSIBILITIES.VIEW_ANALYTICS,
-    ],
-    member: [RESPONSIBILITIES.MANAGE_BLUEPRINTS, RESPONSIBILITIES.CONTRIBUTE_TASKS],
-    student: [RESPONSIBILITIES.CONTRIBUTE_TASKS],
-    viewer: [RESPONSIBILITIES.MANAGE_CLIENTS],
   },
   startup: {
     owner: Object.values(RESPONSIBILITIES),
@@ -192,10 +169,7 @@ const SECTOR_RESPONSIBILITIES = {
 };
 
 export function getDefaultResponsibilities(sector, workspaceRole) {
-  const resolved =
-    sector === "engineering" || sector === "architecture" || sector === "design"
-      ? "custom"
-      : sector;
+  const resolved = normalizeSector(sector);
   const table = SECTOR_RESPONSIBILITIES[resolved] ?? SECTOR_RESPONSIBILITIES.education;
   return table[workspaceRole] ?? [RESPONSIBILITIES.CONTRIBUTE_TASKS];
 }

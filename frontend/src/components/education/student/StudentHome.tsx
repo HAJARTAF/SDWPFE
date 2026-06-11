@@ -213,7 +213,7 @@ export function StudentHome({ workspaceId, sector }: { workspaceId?: string; sec
                     <p className="text-sm font-medium">{g.title}</p>
                     <p className="text-xs text-muted-foreground">{g.subject}</p>
                   </div>
-                  <Badge>{gradePercent(g)}%</Badge>
+                  <Badge>{gradePercent(g.grade, g.maxGrade)}%</Badge>
                 </li>
               ))}
             </ul>

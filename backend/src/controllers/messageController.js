@@ -11,9 +11,20 @@ import {
   canWriteToMessagingChannel,
   getAllowedMessagingChannels,
 } from "../utils/sectorMessaging.js";
+import {
+  getMemberAccessibleProjectIds,
+  getMemberTeamIds,
+  getStartupPersona,
+} from "../services/startupSyncService.js";
 
 function isTenantAdmin(user) {
   return user.role === ROLES.SUPER_ADMIN || user.role === ROLES.ADMIN;
+}
+
+function resolveObjectId(value) {
+  if (!value) return null;
+  if (typeof value === "object" && value._id) return value._id;
+  return value;
 }
 
 /**
@@ -32,6 +43,14 @@ export async function loadConversation(req, _res, next) {
     if (!conv || String(conv.tenantId) !== String(req.user.tenantId)) {
       throw ApiError.notFound("Conversation not found");
     }
+    if (conv.linkedStartupProjectId && conv.workspaceId) {
+      const ctx = await loadWorkspaceMessagingContext(
+        req.user,
+        resolveObjectId(conv.workspaceId),
+      );
+      await ensureStartupProjectConversationParticipant(req.user, conv, ctx);
+    }
+
     const isParticipant = conv.participants.some(
       (id) => String(id) === String(req.user._id)
     );
@@ -45,7 +64,10 @@ export async function loadConversation(req, _res, next) {
       conv.channelKind !== "general" &&
       !isTenantAdmin(req.user)
     ) {
-      const ctx = await loadWorkspaceMessagingContext(req.user, conv.workspaceId);
+      const ctx = await loadWorkspaceMessagingContext(
+        req.user,
+        resolveObjectId(conv.workspaceId),
+      );
       if (
         !canAccessMessagingChannel(
           ctx.sector,
@@ -54,6 +76,10 @@ export async function loadConversation(req, _res, next) {
         )
       ) {
         throw ApiError.forbidden("You do not have access to this channel");
+      }
+      const [scoped] = await filterStartupScopedConversations([conv], req.user, ctx);
+      if (!scoped) {
+        throw ApiError.forbidden("You do not have access to this conversation");
       }
     }
 
@@ -232,6 +258,92 @@ function conversationChannelKind(conv) {
   return null;
 }
 
+async function ensureStartupProjectConversationParticipant(user, conv, ctx) {
+  if (ctx.sector !== "startup" || !conv.linkedStartupProjectId) return;
+  const workspaceId = resolveObjectId(conv.workspaceId);
+  if (!workspaceId) return;
+
+  const persona = getStartupPersona(ctx.workspaceRole);
+  if (persona !== "member" && persona !== "client") return;
+
+  const projectId = String(conv.linkedStartupProjectId);
+  let hasAccess = false;
+
+  if (persona === "member") {
+    const accessible = await getMemberAccessibleProjectIds(
+      user.tenantId,
+      workspaceId,
+      user._id,
+    );
+    hasAccess = accessible.map(String).includes(projectId);
+  } else if (persona === "client") {
+    const { StartupProject } = await import("../models/StartupProject.js");
+    const row = await StartupProject.findOne({
+      tenantId: user.tenantId,
+      workspaceId,
+      clientUserId: user._id,
+      _id: conv.linkedStartupProjectId,
+    })
+      .select("_id")
+      .lean();
+    hasAccess = Boolean(row);
+  }
+
+  if (!hasAccess) return;
+
+  const already = conv.participants.some((id) => String(id) === String(user._id));
+  if (!already) {
+    conv.participants.push(user._id);
+    await conv.save();
+  }
+}
+
+async function filterStartupScopedConversations(conversations, user, ctx) {
+  if (ctx.sector !== "startup") return conversations;
+  const persona = getStartupPersona(ctx.workspaceRole);
+  if (persona !== "member" && persona !== "client") return conversations;
+
+  const workspaceId = resolveObjectId(conversations[0]?.workspaceId);
+  if (!workspaceId) return conversations;
+
+  const accessibleProjectIds = new Set(
+    persona === "member"
+      ? (await getMemberAccessibleProjectIds(user.tenantId, workspaceId, user._id)).map(String)
+      : [],
+  );
+  const accessibleTeamIds = new Set(
+    persona === "member"
+      ? (await getMemberTeamIds(user.tenantId, workspaceId, user._id)).map(String)
+      : [],
+  );
+
+  if (persona === "client") {
+    const { StartupProject } = await import("../models/StartupProject.js");
+    const clientProjects = await StartupProject.find({
+      tenantId: user.tenantId,
+      workspaceId,
+      clientUserId: user._id,
+    })
+      .select("_id")
+      .lean();
+    for (const p of clientProjects) accessibleProjectIds.add(String(p._id));
+  }
+
+  return conversations.filter((conv) => {
+    const kind = conversationChannelKind(conv);
+    if (conv.linkedStartupProjectId) {
+      return accessibleProjectIds.has(String(conv.linkedStartupProjectId));
+    }
+    if (conv.linkedStartupTeamId) {
+      return accessibleTeamIds.has(String(conv.linkedStartupTeamId));
+    }
+    if (kind === "project" || kind === "team") {
+      return false;
+    }
+    return true;
+  });
+}
+
 /**
  * GET /api/conversations/workspace/:workspaceId/channels
  *
@@ -254,13 +366,15 @@ export async function listWorkspaceChannels(req, res) {
     .sort({ lastMessageAt: -1, updatedAt: -1 })
     .populate("participants", "name email");
 
-  const filtered =
+  let filtered =
     allowedKinds === null
       ? conversations
       : conversations.filter((c) => {
           const kind = conversationChannelKind(c);
           return !kind || kind === "general" || allowedKinds.includes(kind);
         });
+
+  filtered = await filterStartupScopedConversations(filtered, req.user, ctx);
 
   const ids = filtered.map((c) => c._id);
   const unread = await Message.aggregate([
@@ -340,9 +454,14 @@ export async function ensureWorkspaceChannel(req, res) {
   const tenant = await Tenant.findById(req.user.tenantId).select("sector");
   const sector = tenant?.sector ?? "education";
 
-  for (const m of memberships) {
-    if (canAccessMessagingChannel(sector, m.workspaceRole, channelKind)) {
-      participantSet.add(String(m.userId));
+  const isStartupProjectChannel =
+    sector === "startup" && (channelKind === "project" || channelKind === "team");
+
+  if (!isStartupProjectChannel) {
+    for (const m of memberships) {
+      if (canAccessMessagingChannel(sector, m.workspaceRole, channelKind)) {
+        participantSet.add(String(m.userId));
+      }
     }
   }
 

@@ -120,3 +120,29 @@ export function computeClassAnalytics(assignments, submissions, records, grades)
 
   return { submissionRate, attendanceRate, averageGrade };
 }
+
+const COEFFICIENT_MIN = 0.1;
+const COEFFICIENT_MAX = 999;
+
+/**
+ * Parse and validate an exam coefficient entered by department administration.
+ * @param {unknown} raw
+ * @param {{ required?: boolean }} [opts]
+ * @returns {number}
+ */
+export function parseExamCoefficient(raw, opts = {}) {
+  const { required = true } = opts;
+  if (raw === undefined || raw === null || raw === "") {
+    if (!required) return 1;
+    throw new Error("coefficient is required — enter a value when scheduling the exam");
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new Error("coefficient must be a number");
+  }
+  const rounded = Math.round(n * 100) / 100;
+  if (rounded < COEFFICIENT_MIN || rounded > COEFFICIENT_MAX) {
+    throw new Error(`coefficient must be between ${COEFFICIENT_MIN} and ${COEFFICIENT_MAX}`);
+  }
+  return rounded;
+}

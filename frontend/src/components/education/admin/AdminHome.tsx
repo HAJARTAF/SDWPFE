@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { format } from "date-fns";
 import { Link } from "@tanstack/react-router";
 import {
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { Panel, StatCard } from "@/components/dashboard/widgets";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useAdminEducation } from "@/modules/education/admin/useAdminEducation";
 import { AdminWorkspaceSelector } from "./AdminWorkspaceSelector";
 
@@ -27,6 +29,23 @@ export function AdminHome({
 }) {
   const { hub, isLoading, isOffline, isEmpty } = useAdminEducation(workspaceId);
   const { stats, activities, workspace } = hub;
+  const [upcomingOpen, setUpcomingOpen] = useState(false);
+  const upcomingCategories = [
+    { label: "Exams", items: stats.upcomingEvents.filter((e) => e.eventType === "exam") },
+    {
+      label: "Assignments",
+      items: stats.upcomingEvents.filter((e) => e.eventType === "assignment"),
+    },
+    { label: "Announcements", items: stats.recentAnnouncements ?? [] },
+    {
+      label: "Events",
+      items: stats.upcomingEvents.filter(
+        (e) => !["exam", "assignment", "meeting"].includes(e.eventType),
+      ),
+    },
+    { label: "Meetings", items: stats.upcomingEvents.filter((e) => e.eventType === "meeting") },
+    { label: "Deadlines", items: stats.upcomingEvents.filter((e) => e.eventType === "assignment") },
+  ];
 
   if (isLoading) {
     return (
@@ -221,6 +240,15 @@ export function AdminHome({
         </Panel>
 
         <Panel title="Upcoming" subtitle={`${stats.upcomingExams} exams scheduled`}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mb-3"
+            onClick={() => setUpcomingOpen((open) => !open)}
+          >
+            {upcomingOpen ? "Close panel" : "Open panel"}
+          </Button>
           <ul className="space-y-2">
             {stats.upcomingEvents.slice(0, 5).map((e) => (
               <li
@@ -240,6 +268,44 @@ export function AdminHome({
           </ul>
         </Panel>
       </div>
+
+      {upcomingOpen ? (
+        <Panel
+          title="Upcoming panel"
+          subtitle="Live exams, assignments, announcements, events, meetings, and deadlines"
+        >
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {upcomingCategories.map((category) => (
+              <div key={category.label} className="rounded-lg border border-border/60 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold">{category.label}</h3>
+                  <Badge variant="secondary">{category.items.length}</Badge>
+                </div>
+                {category.items.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No live records.</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {category.items.slice(0, 6).map((item) => (
+                      <li key={item.id} className="rounded-md bg-muted/30 px-2 py-1.5 text-xs">
+                        <p className="font-medium">{item.title}</p>
+                        {"startAt" in item && item.startAt ? (
+                          <p className="text-muted-foreground">
+                            {format(new Date(item.startAt), "MMM d, h:mm a")}
+                          </p>
+                        ) : "createdAt" in item && item.createdAt ? (
+                          <p className="text-muted-foreground">
+                            {format(new Date(item.createdAt), "MMM d")}
+                          </p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
     </div>
   );
 }

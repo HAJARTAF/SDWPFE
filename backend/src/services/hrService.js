@@ -10,6 +10,7 @@ import { Conversation } from "../models/Conversation.js";
 import { Tenant } from "../models/Tenant.js";
 import { HrDepartment } from "../models/HrDepartment.js";
 import { HrEmployee } from "../models/HrEmployee.js";
+import { HrEmployeeArchive } from "../models/HrEmployeeArchive.js";
 import { HrAttendance } from "../models/HrAttendance.js";
 import { HrLeaveRequest } from "../models/HrLeaveRequest.js";
 import { HrPayroll } from "../models/HrPayroll.js";
@@ -25,6 +26,7 @@ import { HrMeeting } from "../models/HrMeeting.js";
 import { HrRequest } from "../models/HrRequest.js";
 import { HrAuditEvent } from "../models/HrAuditEvent.js";
 import { ApiError } from "../utils/ApiError.js";
+import { extractFirstUrl } from "../utils/extractUrl.js";
 import { env } from "../config/env.js";
 import { ROLES } from "../utils/roles.js";
 import {
@@ -43,6 +45,7 @@ import {
   getHrPersona,
   isHrManagerRole,
 } from "./hrSyncService.js";
+import { resolveNotificationDetail } from "./hrNotificationDetailService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HR_UPLOAD_ROOT = path.join(__dirname, "../../uploads/hr");
@@ -167,6 +170,24 @@ function periodKey(date = new Date()) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
   return `${y}-${m}`;
+}
+
+function resolvePayrollPeriod(body = {}) {
+  if (body.period) return String(body.period).trim();
+  const month = Number(body.month);
+  const year = Number(body.year);
+  if (month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
+    return `${year}-${String(month).padStart(2, "0")}`;
+  }
+  return periodKey();
+}
+
+function payrollLineNet(base, bonus, overtime, deductions, taxes) {
+  return Math.max(0, base + bonus + overtime - deductions - taxes);
+}
+
+function publicJobUrl(jobId) {
+  return `${env.appPublicUrl}/careers/${jobId}`;
 }
 
 async function enrichMeetings(rows) {
@@ -420,6 +441,9 @@ export async function listEmployees(req) {
     await Promise.all(members.map((m) => ensureEmployeeForUserId(req, m.userId)));
   }
   const filter = { ...s(tenantId, workspaceId) };
+  if (req.query.includeArchived !== "1" && req.query.includeArchived !== "true") {
+    filter.archived = { $ne: true };
+  }
   if (status) filter.status = status;
   if (departmentId) filter.departmentId = oid(departmentId);
   const rows = await HrEmployee.find(filter).sort({ fullName: 1 }).lean();
@@ -752,6 +776,22 @@ export async function updateEmployee(req) {
   if (body.leaveBalance) doc.leaveBalance = { ...doc.leaveBalance?.toObject?.() ?? doc.leaveBalance, ...body.leaveBalance };
 
   await doc.save();
+
+  if (doc.userId) {
+    await notifyUsers(
+      {
+        tenantId,
+        workspaceId,
+        type: "employee",
+        title: "Employee profile updated",
+        body: "Your HR employee record was updated.",
+        linkKind: "profile",
+        linkId: String(doc._id),
+      },
+      [String(doc.userId)],
+    );
+  }
+
   await recordAuditEvent(req, {
     action: "employee.update",
     entityKind: "HrEmployee",
@@ -762,21 +802,92 @@ export async function updateEmployee(req) {
   return formatLeanDoc(doc);
 }
 
+export async function getEmployeeHistory(req) {
+  assertHrManager(req);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const employeeId = oid(req.params.employeeId);
+  const employee = await HrEmployee.findOne({ _id: employeeId, ...s(tenantId, workspaceId) }).lean();
+  if (!employee) throw ApiError.notFound("Employee not found");
+
+  const [auditEvents, archives] = await Promise.all([
+    HrAuditEvent.find({
+      ...s(tenantId, workspaceId),
+      entityKind: "HrEmployee",
+      entityId: String(employeeId),
+    })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean(),
+    HrEmployeeArchive.find({ employeeId, ...s(tenantId, workspaceId) })
+      .sort({ createdAt: -1 })
+      .lean(),
+  ]);
+
+  return {
+    employee: formatLeanDoc(employee),
+    auditEvents: auditEvents.map(formatLeanDoc),
+    archives: archives.map(formatLeanDoc),
+  };
+}
+
 export async function deleteEmployee(req) {
   assertHrManager(req);
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
   const employeeId = oid(req.params.employeeId);
-  const before = await HrEmployee.findOne({ _id: employeeId, ...s(tenantId, workspaceId) }).lean();
-  const doc = await HrEmployee.findOneAndDelete({ _id: employeeId, ...s(tenantId, workspaceId) });
+  const doc = await HrEmployee.findOne({ _id: employeeId, ...s(tenantId, workspaceId) });
   if (!doc) throw ApiError.notFound("Employee not found");
+  if (doc.archived) throw ApiError.badRequest("Employee is already archived");
+
+  const before = formatLeanDoc(doc);
+
+  await HrTask.updateMany(
+    {
+      ...s(tenantId, workspaceId),
+      assignedTo: doc.userId,
+      status: { $nin: ["done", "cancelled"] },
+    },
+    { $set: { status: "cancelled" } },
+  );
+
+  await HrEmployeeArchive.create({
+    tenantId,
+    workspaceId,
+    employeeId: doc._id,
+    userId: doc.userId,
+    snapshot: before,
+    archivedBy: actorId(req),
+    reason: String(req.body?.reason ?? "").slice(0, 500),
+  });
+
+  doc.archived = true;
+  doc.archivedAt = new Date();
+  doc.archivedBy = actorId(req);
+  doc.status = "terminated";
+  await doc.save();
+
+  if (doc.userId) {
+    await notifyUsers(
+      {
+        tenantId,
+        workspaceId,
+        type: "employee",
+        title: "Employment record archived",
+        body: "Your HR employee profile has been archived by HR.",
+        linkKind: "profile",
+        linkId: String(doc._id),
+      },
+      [String(doc.userId)],
+    );
+  }
+
   await recordAuditEvent(req, {
-    action: "employee.delete",
+    action: "employee.archive",
     entityKind: "HrEmployee",
     entityId: employeeId,
-    before: before ? formatLeanDoc(before) : null,
-    after: null,
+    before,
+    after: formatLeanDoc(doc),
   });
-  return { ok: true };
+  return { ok: true, employee: formatLeanDoc(doc) };
 }
 
 export async function getMyEmployeeProfile(req) {
@@ -1077,14 +1188,20 @@ export async function listPayroll(req) {
 export async function generatePayroll(req) {
   assertHrManager(req);
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
-  const period = req.body?.period ?? periodKey();
+  const period = resolvePayrollPeriod(req.body ?? {});
   const previous = await HrPayroll.findOne({ ...s(tenantId, workspaceId), period }).lean();
-  const employees = await HrEmployee.find({ ...s(tenantId, workspaceId), status: "active" }).lean();
+  const employees = await HrEmployee.find({
+    ...s(tenantId, workspaceId),
+    status: "active",
+    archived: { $ne: true },
+  }).lean();
   const lines = employees.map((e) => {
     const bonus = e.monthlyBonus ?? 0;
     const deductions = e.monthlyDeductions ?? 0;
+    const overtime = Number(e.monthlyOvertime) || 0;
     const base = e.baseSalary ?? 0;
-    const netPay = Math.max(0, base + bonus - deductions);
+    const taxes = Math.round((base + bonus + overtime) * 0.1);
+    const netPay = payrollLineNet(base, bonus, overtime, deductions, taxes);
     return {
       employeeId: e._id,
       userId: e.userId,
@@ -1092,11 +1209,13 @@ export async function generatePayroll(req) {
       baseSalary: base,
       bonus,
       deductions,
+      overtime,
+      taxes,
       netPay,
-      status: "generated",
+      status: "pending",
     };
   });
-  const totalAmount = lines.reduce((s, l) => s + l.netPay, 0);
+  const totalAmount = lines.reduce((sum, l) => sum + l.netPay, 0);
   const doc = await HrPayroll.findOneAndUpdate(
     { ...s(tenantId, workspaceId), period },
     {
@@ -1109,6 +1228,7 @@ export async function generatePayroll(req) {
         totalAmount,
         generatedBy: actorId(req),
         generatedAt: new Date(),
+        paidAt: undefined,
       },
     },
     { upsert: true, new: true },
@@ -1143,23 +1263,56 @@ export async function markPayrollPaid(req) {
   assertHrManager(req);
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
   const payrollId = oid(req.params.payrollId);
+  const body = req.body ?? {};
   const doc = await HrPayroll.findOne({ _id: payrollId, ...s(tenantId, workspaceId) });
   if (!doc) throw ApiError.notFound("Payroll not found");
+
+  const lineId = body.lineId;
+  const employeeId = body.employeeId;
+  if (!lineId && !employeeId) {
+    throw ApiError.badRequest("lineId or employeeId is required to mark a single employee as paid");
+  }
+
+  const line = lineId
+    ? doc.lines.id(lineId)
+    : doc.lines.find(
+        (l) =>
+          String(l.employeeId) === String(employeeId) || String(l._id) === String(employeeId),
+      );
+  if (!line) throw ApiError.notFound("Payroll line not found");
+  if (line.status === "paid") throw ApiError.badRequest("This employee payroll is already marked paid");
+
   const before = formatLeanDoc(doc);
-  doc.status = "paid";
-  doc.paidAt = new Date();
-  doc.lines = doc.lines.map((l) => ({
-    ...l.toObject?.() ?? l,
-    status: "paid",
-    paidAt: new Date(),
-  }));
+  line.status = "paid";
+  line.paidAt = new Date();
+
+  const allPaid = doc.lines.length > 0 && doc.lines.every((l) => l.status === "paid");
+  doc.status = allPaid ? "paid" : "generated";
+  doc.paidAt = allPaid ? new Date() : undefined;
   await doc.save();
+
+  if (line.userId) {
+    await notifyUsers(
+      {
+        tenantId,
+        workspaceId,
+        type: "payroll",
+        title: "Salary paid",
+        body: `Your salary for ${doc.period} has been marked as paid.`,
+        linkKind: "payroll",
+        linkId: String(doc._id),
+      },
+      [String(line.userId)],
+    );
+  }
+
   await recordAuditEvent(req, {
-    action: "payroll.mark_paid",
+    action: "payroll.line_mark_paid",
     entityKind: "HrPayroll",
     entityId: payrollId,
     before,
     after: formatLeanDoc(doc),
+    meta: { lineId: String(line._id), employeeId: String(line.employeeId) },
   });
   return formatLeanDoc(doc);
 }
@@ -1182,44 +1335,125 @@ export async function listDocuments(req) {
   return rows.map(formatLeanDoc);
 }
 
+async function resolveDocumentRecipients(req, body) {
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const destinationType = body.destinationType ?? "employee";
+  const isManager = isHrManagerRole(workspaceRole(req));
+
+  if (!isManager && destinationType !== "employee") {
+    throw ApiError.forbidden("Only HR managers can send documents to groups");
+  }
+
+  if (destinationType === "employee") {
+    let userId = body.userId ? oid(body.userId) : actorId(req);
+    if (!isManager && String(userId) !== String(actorId(req))) {
+      throw ApiError.forbidden("Cannot upload documents for other users");
+    }
+    const emp = await HrEmployee.findOne({ ...s(tenantId, workspaceId), userId }).lean();
+    return [{ userId, employeeId: emp?._id, destinationType }];
+  }
+
+  if (destinationType === "employees") {
+    const raw = body.userIds ?? body["userIds[]"];
+    const userIds = (Array.isArray(raw) ? raw : raw ? [raw] : []).map(oid);
+    if (userIds.length === 0) throw ApiError.badRequest("Select at least one employee");
+    const emps = await HrEmployee.find({
+      ...s(tenantId, workspaceId),
+      userId: { $in: userIds },
+      archived: { $ne: true },
+    }).lean();
+    return emps.map((e) => ({
+      userId: e.userId,
+      employeeId: e._id,
+      destinationType,
+    }));
+  }
+
+  if (destinationType === "department") {
+    const departmentId = body.departmentId ? oid(body.departmentId) : null;
+    if (!departmentId) throw ApiError.badRequest("Department is required");
+    const emps = await HrEmployee.find({
+      ...s(tenantId, workspaceId),
+      departmentId,
+      archived: { $ne: true },
+    }).lean();
+    if (emps.length === 0) throw ApiError.badRequest("No active employees in this department");
+    return emps.map((e) => ({
+      userId: e.userId,
+      employeeId: e._id,
+      destinationType,
+      destinationDepartmentId: departmentId,
+    }));
+  }
+
+  if (destinationType === "company") {
+    const emps = await HrEmployee.find({
+      ...s(tenantId, workspaceId),
+      archived: { $ne: true },
+    }).lean();
+    if (emps.length === 0) throw ApiError.badRequest("No employees to deliver documents to");
+    return emps.map((e) => ({
+      userId: e.userId,
+      employeeId: e._id,
+      destinationType,
+    }));
+  }
+
+  throw ApiError.badRequest("Invalid document destination");
+}
+
 export async function uploadDocument(req) {
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
-  const isManager = isHrManagerRole(workspaceRole(req));
   if (!req.file) throw ApiError.badRequest("File required");
   const body = req.body ?? {};
-  let userId = body.userId ? oid(body.userId) : actorId(req);
-  let employeeId = body.employeeId ? oid(body.employeeId) : undefined;
-  if (!isManager && String(userId) !== String(actorId(req))) {
-    throw ApiError.forbidden("Cannot upload documents for other users");
-  }
-  if (!employeeId) {
-    const emp = await HrEmployee.findOne({ ...s(tenantId, workspaceId), userId }).lean();
-    employeeId = emp?._id;
-  }
+  const recipients = await resolveDocumentRecipients(req, body);
   const dir = ensureHrUploadDir(workspaceId);
   const destName = `${Date.now()}-${req.file.filename}`;
   const destPath = path.join(dir, destName);
   fs.renameSync(req.file.path, destPath);
   const fileUrl = `/uploads/hr/${workspaceId}/${destName}`;
-  const doc = await HrDocument.create({
-    tenantId,
-    workspaceId,
-    employeeId,
-    userId,
-    title: body.title ?? req.file.originalname,
-    docType: body.docType ?? "other",
-    fileUrl,
-    uploadedBy: actorId(req),
-  });
+
+  const created = [];
+  for (const recipient of recipients) {
+    const doc = await HrDocument.create({
+      tenantId,
+      workspaceId,
+      employeeId: recipient.employeeId,
+      userId: recipient.userId,
+      title: body.title ?? req.file.originalname,
+      docType: body.docType ?? "other",
+      destinationType: recipient.destinationType ?? body.destinationType ?? "employee",
+      destinationDepartmentId: recipient.destinationDepartmentId,
+      recipientUserIds: recipients.map((r) => r.userId),
+      fileUrl,
+      uploadedBy: actorId(req),
+    });
+    created.push(formatLeanDoc(doc));
+  }
+
+  await notifyUsers(
+    {
+      tenantId,
+      workspaceId,
+      type: "document",
+      title: "New HR document",
+      body: body.title ?? req.file.originalname,
+      linkKind: "document",
+      linkId: created[0]?.id,
+    },
+    recipients.map((r) => String(r.userId)),
+  );
+
   await recordAuditEvent(req, {
     action: "document.upload",
     entityKind: "HrDocument",
-    entityId: doc.id,
+    entityId: created[0]?.id,
     before: null,
-    after: formatLeanDoc(doc),
-    meta: { fileUrl },
+    after: created[0] ?? null,
+    meta: { fileUrl, recipientCount: created.length },
   });
-  return formatLeanDoc(doc);
+
+  return created.length === 1 ? created[0] : { documents: created, count: created.length };
 }
 
 export async function archiveDocument(req) {
@@ -1249,7 +1483,10 @@ export async function listRecruitments(req) {
   assertHrManager(req);
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
   const rows = await HrRecruitment.find({ ...s(tenantId, workspaceId) }).sort({ createdAt: -1 }).lean();
-  return rows.map(formatLeanDoc);
+  return rows.map((r) => ({
+    ...formatLeanDoc(r),
+    publicApplicationUrl: publicJobUrl(String(r._id)),
+  }));
 }
 
 export async function createRecruitment(req) {
@@ -1265,6 +1502,7 @@ export async function createRecruitment(req) {
     location: body.location ?? "",
     employmentType: body.employmentType ?? "full_time",
     salaryRange: body.salaryRange ?? "",
+    status: body.status ?? "open",
     createdBy: actorId(req),
   });
   await recordAuditEvent(req, {
@@ -1274,7 +1512,64 @@ export async function createRecruitment(req) {
     before: null,
     after: formatLeanDoc(doc),
   });
-  return formatLeanDoc(doc);
+  return {
+    ...formatLeanDoc(doc),
+    publicApplicationUrl: publicJobUrl(doc.id),
+  };
+}
+
+export async function updateRecruitment(req) {
+  assertHrManager(req);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const doc = await HrRecruitment.findOne({
+    _id: oid(req.params.recruitmentId),
+    ...s(tenantId, workspaceId),
+  });
+  if (!doc) throw ApiError.notFound("Job offer not found");
+  const before = formatLeanDoc(doc);
+  const body = req.body ?? {};
+  if (body.title !== undefined) doc.title = body.title;
+  if (body.description !== undefined) doc.description = body.description;
+  if (body.location !== undefined) doc.location = body.location;
+  if (body.employmentType !== undefined) doc.employmentType = body.employmentType;
+  if (body.salaryRange !== undefined) doc.salaryRange = body.salaryRange;
+  if (body.departmentId !== undefined) {
+    doc.departmentId = body.departmentId ? oid(body.departmentId) : undefined;
+  }
+  if (body.status !== undefined) doc.status = body.status;
+  await doc.save();
+  await recordAuditEvent(req, {
+    action: "recruitment.update",
+    entityKind: "HrRecruitment",
+    entityId: String(doc._id),
+    before,
+    after: formatLeanDoc(doc),
+  });
+  return {
+    ...formatLeanDoc(doc),
+    publicApplicationUrl: publicJobUrl(doc.id),
+  };
+}
+
+export async function deleteRecruitment(req) {
+  assertHrManager(req);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const doc = await HrRecruitment.findOne({
+    _id: oid(req.params.recruitmentId),
+    ...s(tenantId, workspaceId),
+  });
+  if (!doc) throw ApiError.notFound("Job offer not found");
+  const before = formatLeanDoc(doc);
+  doc.status = "closed";
+  await doc.save();
+  await recordAuditEvent(req, {
+    action: "recruitment.close",
+    entityKind: "HrRecruitment",
+    entityId: String(doc._id),
+    before,
+    after: formatLeanDoc(doc),
+  });
+  return { ok: true, recruitment: formatLeanDoc(doc) };
 }
 
 export async function listCandidates(req) {
@@ -1323,8 +1618,25 @@ export async function updateCandidate(req) {
   const body = req.body ?? {};
   if (body.stage) doc.stage = body.stage;
   if (body.notes !== undefined) doc.notes = body.notes;
+  if (body.interviewNotes !== undefined) doc.notes = body.interviewNotes;
+  const hadInterview = Boolean(doc.interviewAt);
   if (body.interviewAt) doc.interviewAt = new Date(body.interviewAt);
   await doc.save();
+
+  if (body.interviewAt && !hadInterview) {
+    await notifyUsers(
+      {
+        tenantId,
+        workspaceId,
+        type: "recruitment",
+        title: "Interview scheduled",
+        body: `Interview scheduled for ${doc.fullName}`,
+        linkKind: "recruitment",
+        linkId: String(doc.recruitmentId),
+      },
+      [String(actorId(req))],
+    );
+  }
   await recordAuditEvent(req, {
     action: "candidate.update",
     entityKind: "HrCandidate",
@@ -1637,10 +1949,22 @@ export async function createAnnouncement(req) {
 export async function listMeetings(req) {
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
   const isManager = isHrManagerRole(workspaceRole(req));
-  const filter = { ...s(tenantId, workspaceId), scheduledAt: { $gte: startOfDay() } };
+  const filter = { ...s(tenantId, workspaceId) };
   if (!isManager) filter.attendeeUserIds = { $in: [actorId(req)] };
-  const rows = await HrMeeting.find(filter).sort({ scheduledAt: 1 }).limit(50).lean();
+  const rows = await HrMeeting.find(filter).sort({ scheduledAt: -1 }).limit(100).lean();
   return enrichMeetings(rows);
+}
+
+export async function getMeeting(req) {
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const meetingId = oid(req.params.meetingId);
+  const isManager = isHrManagerRole(workspaceRole(req));
+  const filter = { ...s(tenantId, workspaceId), _id: meetingId };
+  if (!isManager) filter.attendeeUserIds = { $in: [actorId(req)] };
+  const row = await HrMeeting.findOne(filter).lean();
+  if (!row) throw ApiError.notFound("Meeting not found");
+  const [enriched] = await enrichMeetings([row]);
+  return enriched;
 }
 
 export async function createMeeting(req) {
@@ -1658,24 +1982,37 @@ export async function createMeeting(req) {
       throw ApiError.badRequest("Some selected people are not members of this workspace");
     }
   }
+  const meetingType = body.meetingType === "online" ? "online" : "physical";
+  const description = String(body.description ?? body.comment ?? "").trim();
+  if (meetingType === "online" && !extractFirstUrl(description)) {
+    throw ApiError.badRequest("Online meetings must include a meeting link in the description");
+  }
+
   const doc = await HrMeeting.create({
     tenantId,
     workspaceId,
     title: body.title,
-    description: body.description ?? body.comment ?? "",
+    description,
     scheduledAt: new Date(body.scheduledAt),
     durationMinutes: body.durationMinutes ?? 60,
     location: body.location ?? "",
+    meetingType,
+    meetingLink: "",
     attendeeUserIds,
     createdBy: actorId(req),
   });
+  const meetingBody =
+    meetingType === "online"
+      ? `${body.title} — Tap to view details and use the link in the description.`
+      : `${body.title} — Tap to view location and details.`;
+
   await notifyUsers(
     {
       tenantId,
       workspaceId,
       type: "meeting",
       title: "Meeting scheduled",
-      body: body.title,
+      body: meetingBody,
       linkKind: "meeting",
       linkId: doc.id,
     },
@@ -1746,6 +2083,25 @@ export async function markNotificationsRead(req) {
     meta: { ids: ids.map(String), all: ids.length === 0 },
   });
   return { ok: true };
+}
+
+export async function getNotificationDetail(req) {
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const notificationId = oid(req.params.notificationId);
+  const row = await HrNotification.findOne({
+    _id: notificationId,
+    ...s(tenantId, workspaceId),
+    userId: actorId(req),
+  }).lean();
+  if (!row) throw ApiError.notFound("Notification not found");
+  const notification = formatLeanDoc(row);
+  const detail = await resolveNotificationDetail(
+    notification,
+    { tenantId, workspaceId },
+    actorId(req),
+    isHrManagerRole(workspaceRole(req)),
+  );
+  return { notification, detail };
 }
 
 export async function getAnalytics(req) {

@@ -40,7 +40,7 @@ export interface User {
 export interface Tenant {
   id: string;
   companyName: string;
-  sector: "education" | "design" | "startup" | "hr" | "custom";
+  sector: "education" | "startup" | "hr" | "custom";
   plan: "free" | "pro" | "enterprise";
   ownerId?: string | null;
 }
@@ -215,6 +215,35 @@ async function uploadFormData<T>(path: string, form: FormData): Promise<T> {
   return data as T;
 }
 
+async function downloadFile(path: string, fallbackFilename: string) {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${API_URL}${path}`, { headers, credentials: "include" });
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const data = await res.json();
+      message = (data as { message?: string }).message ?? message;
+    } catch {
+      /* binary error body */
+    }
+    throw new ApiClientError(message, res.status);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] ?? fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const { method = "GET", body, anonymous } = opts;
 
@@ -234,6 +263,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
       method,
       headers,
       credentials: "include",
+      cache: "no-store",
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch (err) {
@@ -394,6 +424,56 @@ export const api = {
         }>;
       }>(`/api/workspaces/${workspaceId}/members${qs}`);
     },
+    search(workspaceId: string, q: string) {
+      const params = new URLSearchParams({ q });
+      return request<{
+        results: Array<{
+          kind: string;
+          id: string;
+          title: string;
+          subtitle?: string;
+          href: string;
+        }>;
+      }>(`/api/workspaces/${workspaceId}/search?${params}`);
+    },
+  },
+
+  careers: {
+    getJob(jobId: string) {
+      return request<{
+        job: {
+          id: string;
+          title: string;
+          description?: string;
+          location?: string;
+          employmentType?: string;
+          salaryRange?: string;
+          departmentName?: string;
+        };
+        company: { name: string; workspaceName?: string };
+      }>(`/api/careers/jobs/${jobId}`);
+    },
+    apply(
+      jobId: string,
+      body: {
+        fullName: string;
+        email: string;
+        phone?: string;
+        coverLetter?: string;
+        cv?: File | null;
+      },
+    ) {
+      const form = new FormData();
+      form.append("fullName", body.fullName);
+      form.append("email", body.email);
+      if (body.phone) form.append("phone", body.phone);
+      if (body.coverLetter) form.append("coverLetter", body.coverLetter);
+      if (body.cv) form.append("cv", body.cv);
+      return uploadFormData<{ ok: boolean; candidateId: string }>(
+        `/api/careers/jobs/${jobId}/apply`,
+        form,
+      );
+    },
   },
 
   users: {
@@ -441,6 +521,22 @@ export const api = {
         }>;
       }>("/api/conversations");
     },
+    create(body: {
+      type: "direct" | "group" | "channel";
+      participantIds: string[];
+      name?: string;
+      workspaceId?: string;
+      channelKind?: string;
+    }) {
+      return request<{
+        conversation: {
+          id: string;
+          type: string;
+          channelKind?: string;
+          name?: string;
+        };
+      }>("/api/conversations", { method: "POST", body });
+    },
     forWorkspace(workspaceId: string) {
       return request<{
         conversation: { id: string; type: string; channelKind?: string; name?: string };
@@ -453,6 +549,8 @@ export const api = {
           type: string;
           channelKind?: string;
           name?: string;
+          linkedStartupProjectId?: string;
+          linkedStartupTeamId?: string;
           unreadCount?: number;
           lastMessagePreview?: string | null;
         }>;
@@ -682,12 +780,42 @@ export const api = {
     },
     createAnnouncement(
       workspaceId: string,
-      body: { title: string; content: string; pinned?: boolean },
+      body: {
+        title: string;
+        content: string;
+        pinned?: boolean;
+        audience?: string;
+        audienceTargets?: Array<{ type: string; workspaceId?: string | null }>;
+      },
     ) {
       return request<TeacherAnnouncement>(`/api/workspaces/${workspaceId}/teacher/announcements`, {
         method: "POST",
         body,
       });
+    },
+    updateAnnouncement(
+      workspaceId: string,
+      announcementId: string,
+      body: Partial<TeacherAnnouncement> & {
+        audienceTargets?: Array<{ type: string; workspaceId?: string | null }>;
+      },
+    ) {
+      return request<TeacherAnnouncement>(
+        `/api/workspaces/${workspaceId}/teacher/announcements/${announcementId}`,
+        { method: "PATCH", body },
+      );
+    },
+    archiveAnnouncement(workspaceId: string, announcementId: string) {
+      return request<TeacherAnnouncement>(
+        `/api/workspaces/${workspaceId}/teacher/announcements/${announcementId}/archive`,
+        { method: "PATCH" },
+      );
+    },
+    deleteAnnouncement(workspaceId: string, announcementId: string) {
+      return request<{ ok: boolean }>(
+        `/api/workspaces/${workspaceId}/teacher/announcements/${announcementId}`,
+        { method: "DELETE" },
+      );
     },
     students(workspaceId: string) {
       return request<{ students: TeacherStudentRow[] }>(
@@ -719,11 +847,24 @@ export const api = {
         { method: "PATCH", body },
       );
     },
-    attendanceRoster(workspaceId: string, opts: { date: string; course: string }) {
+    attendanceRoster(
+      workspaceId: string,
+      opts: {
+        date: string;
+        course: string;
+        sessionId?: string;
+        classId?: string;
+        groupId?: string;
+      },
+    ) {
       const q = new URLSearchParams({ date: opts.date, course: opts.course });
+      if (opts.sessionId) q.set("sessionId", opts.sessionId);
+      if (opts.classId) q.set("classId", opts.classId);
+      if (opts.groupId) q.set("groupId", opts.groupId);
       return request<{
         date: string;
         course: string;
+        sessionId?: string | null;
         roster: Array<{
           studentId: string;
           studentName: string;
@@ -744,6 +885,15 @@ export const api = {
           note?: string;
           justified?: boolean;
         }>;
+        session: {
+          id: string;
+          title?: string;
+          subject?: string;
+          classId?: string | null;
+          groupId?: string | null;
+          startTime?: string;
+          endTime?: string;
+        };
       },
     ) {
       return request<{ saved: number }>(`/api/workspaces/${workspaceId}/teacher/attendance/bulk`, {
@@ -759,9 +909,13 @@ export const api = {
         course?: string;
         mimeType?: string;
         dataUrl?: string;
+        fileName?: string;
+        size?: number;
+        destinationType: string;
+        destinationIds: string[];
       },
     ) {
-      return request<{ classDocumentId: string; count: number }>(
+      return request<{ classDocumentId: string; count: number; destinationType: string }>(
         `/api/workspaces/${workspaceId}/teacher/documents`,
         { method: "POST", body },
       );
@@ -852,6 +1006,21 @@ export const api = {
     teachers(workspaceId: string) {
       return request<{ teachers: ParentTeacherContact[] }>(
         `/api/workspaces/${workspaceId}/parent/teachers`,
+      );
+    },
+    timetable(workspaceId: string, studentId?: string) {
+      const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : "";
+      return request<{
+        timetable: NonNullable<StudentEducationHub["timetable"]>;
+      }>(`/api/workspaces/${workspaceId}/parent/timetable${qs}`);
+    },
+    ensureTeacherThread(
+      workspaceId: string,
+      body: { teacherUserId: string; studentId?: string },
+    ) {
+      return request<{ conversation: { id: string; name?: string; channelKind?: string } }>(
+        `/api/workspaces/${workspaceId}/parent/messages/teacher-thread`,
+        { method: "POST", body },
       );
     },
   },
@@ -1017,11 +1186,16 @@ export const api = {
       body: {
         userId: string;
         workspaceId: string;
+        workspaceIds?: string[];
         workspaceRole?: WorkspaceRole;
         teachingCourses?: string[];
       },
     ) {
-      return request<{ access: unknown }>(`/api/workspaces/${workspaceId}/admin/members`, {
+      return request<{
+        access: unknown;
+        assignedWorkspaceIds?: string[];
+        assignedGroups?: string[];
+      }>(`/api/workspaces/${workspaceId}/admin/members`, {
         method: "PATCH",
         body,
       });
@@ -1060,6 +1234,27 @@ export const api = {
     createExam(workspaceId: string, body: Record<string, unknown>) {
       return request<{ exam: unknown }>(`/api/workspaces/${workspaceId}/admin/exams`, {
         method: "POST",
+        body,
+      });
+    },
+    updateExam(
+      workspaceId: string,
+      examId: string,
+      body: {
+        coefficient?: number;
+        title?: string;
+        subject?: string;
+        examType?: string;
+        scheduledAt?: string;
+        durationMinutes?: number;
+        room?: string;
+        maxGrade?: number;
+        teacherUserId?: string;
+        groupId?: string;
+      },
+    ) {
+      return request<{ exam: unknown }>(`/api/workspaces/${workspaceId}/admin/exams/${examId}`, {
+        method: "PATCH",
         body,
       });
     },
@@ -1132,6 +1327,11 @@ export const api = {
         },
       );
     },
+    deleteGroup(workspaceId: string, groupId: string) {
+      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/admin/groups/${groupId}`, {
+        method: "DELETE",
+      });
+    },
     transferStudent(
       workspaceId: string,
       body: { userId: string; fromWorkspaceId: string; toWorkspaceId: string },
@@ -1154,6 +1354,26 @@ export const api = {
       return request<{ grade: unknown }>(
         `/api/workspaces/${workspaceId}/admin/grades/${gradeId}/validate`,
         { method: "PATCH", body },
+      );
+    },
+    exportGradesExcel(workspaceId: string) {
+      return downloadFile(
+        `/api/workspaces/${workspaceId}/admin/grades/export`,
+        `grades-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      );
+    },
+    previewGradesImport(workspaceId: string, file: File) {
+      const form = new FormData();
+      form.append("file", file);
+      return uploadFormData<{
+        rows: ImportedGradePreviewRow[];
+        summary: { total: number; valid: number; invalid: number };
+      }>(`/api/workspaces/${workspaceId}/admin/grades/import/preview`, form);
+    },
+    applyGradesImport(workspaceId: string, rows: ImportedGradePreviewRow[]) {
+      return request<{ saved: number; skipped: Array<{ rowNumber: number; errors: string[] }> }>(
+        `/api/workspaces/${workspaceId}/admin/grades/import/apply`,
+        { method: "POST", body: { rows } },
       );
     },
     updateParentLink(
@@ -1279,11 +1499,7 @@ export const api = {
         },
       );
     },
-    uploadDocument(
-      workspaceId: string,
-      file: File,
-      meta?: { name?: string; projectId?: string },
-    ) {
+    uploadDocument(workspaceId: string, file: File, meta?: { name?: string; projectId?: string }) {
       const form = new FormData();
       form.append("file", file);
       if (meta?.name) form.append("name", meta.name);
@@ -1313,10 +1529,10 @@ export const api = {
       );
     },
     createDailyLog(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ log: CustomDailyLog }>(
-        `/api/workspaces/${workspaceId}/custom/daily-logs`,
-        { method: "POST", body },
-      );
+      return request<{ log: CustomDailyLog }>(`/api/workspaces/${workspaceId}/custom/daily-logs`, {
+        method: "POST",
+        body,
+      });
     },
     updateDailyLog(workspaceId: string, logId: string, body: Record<string, unknown>) {
       return request<{ log: CustomDailyLog }>(
@@ -1361,14 +1577,11 @@ export const api = {
         `/api/workspaces/${workspaceId}/custom/comments?${q}`,
       );
     },
-    addComment(
-      workspaceId: string,
-      body: { entityType: string; entityId: string; body: string },
-    ) {
-      return request<{ comment: CustomComment }>(
-        `/api/workspaces/${workspaceId}/custom/comments`,
-        { method: "POST", body },
-      );
+    addComment(workspaceId: string, body: { entityType: string; entityId: string; body: string }) {
+      return request<{ comment: CustomComment }>(`/api/workspaces/${workspaceId}/custom/comments`, {
+        method: "POST",
+        body,
+      });
     },
     listActivity(workspaceId: string, limit?: number) {
       const q = limit ? `?limit=${limit}` : "";
@@ -1415,994 +1628,96 @@ export const api = {
     },
   },
 
-  /** Design sector foundation — MongoDB-backed CRUD (projects, tasks, approvals, files, workflow). */
-  design: {
-    listProjects(workspaceId: string, params?: { archived?: boolean }) {
-      const q = params?.archived != null ? `?archived=${params.archived}` : "";
-      return request<{ projects: DesignFoundationProject[] }>(
-        `/api/workspaces/${workspaceId}/design/projects${q}`,
-      );
-    },
-    createProject(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ project: DesignFoundationProject }>(
-        `/api/workspaces/${workspaceId}/design/projects`,
-        { method: "POST", body },
-      );
-    },
-    getProject(workspaceId: string, projectId: string) {
-      return request<DesignFoundationProjectDetail>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}`,
-      );
-    },
-    updateProject(workspaceId: string, projectId: string, body: Record<string, unknown>) {
-      return request<{ project: DesignFoundationProject }>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}`,
-        { method: "PATCH", body },
-      );
-    },
-    archiveProject(workspaceId: string, projectId: string) {
-      return request<{ project: DesignFoundationProject }>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}`,
-        { method: "DELETE" },
-      );
-    },
-    assignProjectUsers(workspaceId: string, projectId: string, body: Record<string, unknown>) {
-      return request<{ project: DesignFoundationProject }>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}/assign`,
-        { method: "POST", body },
-      );
-    },
-    getProjectAnalytics(workspaceId: string, projectId: string) {
-      return request<{ analytics: DesignFoundationProjectAnalytics }>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}/analytics`,
-      );
-    },
-    listTasks(workspaceId: string, params?: { projectId?: string; status?: string; assignedTo?: string }) {
-      const sp = new URLSearchParams();
-      if (params?.projectId) sp.set("projectId", params.projectId);
-      if (params?.status) sp.set("status", params.status);
-      if (params?.assignedTo) sp.set("assignedTo", params.assignedTo);
-      const q = sp.toString() ? `?${sp}` : "";
-      return request<{ tasks: DesignFoundationTask[] }>(
-        `/api/workspaces/${workspaceId}/design/tasks${q}`,
-      );
-    },
-    createTask(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignFoundationTask }>(
-        `/api/workspaces/${workspaceId}/design/tasks`,
-        { method: "POST", body },
-      );
-    },
-    updateTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignFoundationTask }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}`,
-        { method: "PATCH", body },
-      );
-    },
-    moveTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignFoundationTask }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}/move`,
-        { method: "PATCH", body },
-      );
-    },
-    assignTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignFoundationTask }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}/assign`,
-        { method: "PATCH", body },
-      );
-    },
-    commentTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignFoundationComment }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}/comments`,
-        { method: "POST", body },
-      );
-    },
-    requestTaskApproval(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ approval: DesignFoundationApproval }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}/approvals`,
-        { method: "POST", body },
-      );
-    },
-    listApprovals(workspaceId: string, params?: { reviewerId?: string }) {
-      const q = params?.reviewerId ? `?reviewerId=${encodeURIComponent(params.reviewerId)}` : "";
-      return request<{ approvals: DesignFoundationApproval[] }>(
-        `/api/workspaces/${workspaceId}/design/approvals${q}`,
-      );
-    },
-    approve(workspaceId: string, approvalId: string, body?: Record<string, unknown>) {
-      return request<{ approval: DesignFoundationApproval }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/approve`,
-        { method: "POST", body: body ?? {} },
-      );
-    },
-    reject(workspaceId: string, approvalId: string, body?: Record<string, unknown>) {
-      return request<{ approval: DesignFoundationApproval }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/reject`,
-        { method: "POST", body: body ?? {} },
-      );
-    },
-    requestApprovalChanges(workspaceId: string, approvalId: string, body?: Record<string, unknown>) {
-      return request<{ approval: DesignFoundationApproval }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/request-changes`,
-        { method: "POST", body: body ?? {} },
-      );
-    },
-    listFiles(workspaceId: string, params?: { projectId?: string; folder?: string }) {
-      const sp = new URLSearchParams();
-      if (params?.projectId) sp.set("projectId", params.projectId);
-      if (params?.folder) sp.set("folder", params.folder);
-      const q = sp.toString() ? `?${sp}` : "";
-      return request<{ files: DesignFoundationFile[] }>(
-        `/api/workspaces/${workspaceId}/design/files${q}`,
-      );
-    },
-    uploadFile(workspaceId: string, formData: FormData) {
-      return uploadFormData<{ file: DesignFoundationFile }>(
-        `/api/workspaces/${workspaceId}/design/files`,
-        formData,
-      );
-    },
-    getFile(workspaceId: string, fileId: string) {
-      return request<{ file: DesignFoundationFile }>(
-        `/api/workspaces/${workspaceId}/design/files/${fileId}`,
-      );
-    },
-    createDailyWorkflow(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ log: DesignFoundationDailyWorkflow }>(
-        `/api/workspaces/${workspaceId}/design/workflow/daily`,
-        { method: "POST", body },
-      );
-    },
-    getTeamWorkflow(workspaceId: string, params?: { date?: string; projectId?: string }) {
-      const sp = new URLSearchParams();
-      if (params?.date) sp.set("date", params.date);
-      if (params?.projectId) sp.set("projectId", params.projectId);
-      const q = sp.toString() ? `?${sp}` : "";
-      return request<{ logs: DesignFoundationDailyWorkflow[] }>(
-        `/api/workspaces/${workspaceId}/design/workflow/team${q}`,
-      );
-    },
-    getActivity(workspaceId: string, params?: { userId?: string; limit?: number }) {
-      const sp = new URLSearchParams();
-      if (params?.userId) sp.set("userId", params.userId);
-      if (params?.limit) sp.set("limit", String(params.limit));
-      const q = sp.toString() ? `?${sp}` : "";
-      return request<{ activity: DesignFoundationActivityLog[] }>(
-        `/api/workspaces/${workspaceId}/design/workflow/activity${q}`,
-      );
-    },
-    listComments(workspaceId: string, params?: { projectId?: string; taskId?: string; fileId?: string }) {
-      const sp = new URLSearchParams();
-      if (params?.projectId) sp.set("projectId", params.projectId);
-      if (params?.taskId) sp.set("taskId", params.taskId);
-      if (params?.fileId) sp.set("fileId", params.fileId);
-      const q = sp.toString() ? `?${sp}` : "";
-      return request<{ comments: DesignFoundationComment[] }>(
-        `/api/workspaces/${workspaceId}/design/comments${q}`,
-      );
-    },
-    createComment(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignFoundationComment }>(
-        `/api/workspaces/${workspaceId}/design/comments`,
-        { method: "POST", body },
-      );
-    },
-    listNotifications(workspaceId: string, params?: { unreadOnly?: boolean }) {
-      const q = params?.unreadOnly ? "?unreadOnly=true" : "";
-      return request<{ notifications: DesignFoundationNotification[] }>(
-        `/api/workspaces/${workspaceId}/design/notifications${q}`,
-      );
-    },
-    markNotificationRead(workspaceId: string, notificationId: string) {
-      return request<{ notification: DesignFoundationNotification }>(
-        `/api/workspaces/${workspaceId}/design/notifications/${notificationId}/read`,
-        { method: "POST" },
-      );
-    },
-    markAllNotificationsRead(workspaceId: string) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/notifications/read-all`,
-        { method: "POST" },
-      );
-    },
-    getWorkspaceAnalytics(workspaceId: string) {
-      return request<{ analytics: DesignFoundationWorkspaceAnalytics }>(
-        `/api/workspaces/${workspaceId}/design/analytics`,
-      );
-    },
-  },
-
-  designAgency: {
-    getHub(workspaceId: string) {
-      return request<DesignAgencyHub>(`/api/workspaces/${workspaceId}/design/hub`);
-    },
-    listProjects(workspaceId: string) {
-      return request<{ projects: DesignProject[] }>(
-        `/api/workspaces/${workspaceId}/design/projects`,
-      );
-    },
-    createProject(
-      workspaceId: string,
-      body: { name: string; clientName?: string; budget?: number },
-    ) {
-      return request<{ project: DesignProject }>(`/api/workspaces/${workspaceId}/design/projects`, {
-        method: "POST",
-        body,
-      });
-    },
-    getBoard(workspaceId: string, projectId: string) {
-      return request<DesignBoard>(
-        `/api/workspaces/${workspaceId}/design/projects/${projectId}/board`,
-      );
-    },
-    moveTask(
-      workspaceId: string,
-      taskId: string,
-      body: { listId?: string; order?: number; status?: string },
-    ) {
-      return request<{ task: DesignTask }>(
-        `/api/workspaces/${workspaceId}/design/tasks/${taskId}/move`,
-        { method: "PATCH", body },
-      );
-    },
-    listCalendar(workspaceId: string) {
-      return request<{ events: DesignCalendarEvent[] }>(
-        `/api/workspaces/${workspaceId}/design/calendar`,
-      );
-    },
-    listAssets(workspaceId: string) {
-      return request<{ assets: DesignAsset[] }>(`/api/workspaces/${workspaceId}/design/assets`);
-    },
-    listCampaigns(workspaceId: string) {
-      return request<{ campaigns: DesignCampaign[] }>(
-        `/api/workspaces/${workspaceId}/design/campaigns`,
-      );
-    },
-    listPosts(workspaceId: string) {
-      return request<{ posts: DesignContentPost[] }>(`/api/workspaces/${workspaceId}/design/posts`);
-    },
-    createPost(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ post: DesignContentPost }>(`/api/workspaces/${workspaceId}/design/posts`, {
-        method: "POST",
-        body,
-      });
-    },
-    updatePost(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ post: DesignContentPost }>(
-        `/api/workspaces/${workspaceId}/design/posts/${id}`,
-        {
-          method: "PATCH",
-          body,
-        },
-      );
-    },
-    listSocialTasks(workspaceId: string) {
-      return request<{ tasks: DesignSocialTask[] }>(
-        `/api/workspaces/${workspaceId}/design/social-tasks`,
-      );
-    },
-    createSocialTask(
-      workspaceId: string,
-      body: { title: string; description?: string; dueDate?: string; priority?: string },
-    ) {
-      return request<{ task: DesignSocialTask }>(
-        `/api/workspaces/${workspaceId}/design/social-tasks`,
-        {
-          method: "POST",
-          body,
-        },
-      );
-    },
-    updateSocialTask(
-      workspaceId: string,
-      id: string,
-      body: {
-        title?: string;
-        description?: string;
-        status?: string;
-        priority?: string;
-        dueDate?: string | null;
-      },
-    ) {
-      return request<{ task: DesignSocialTask }>(
-        `/api/workspaces/${workspaceId}/design/social-tasks/${id}`,
-        {
-          method: "PATCH",
-          body,
-        },
-      );
-    },
-    listRevisions(workspaceId: string) {
-      return request<{ revisions: DesignRevision[] }>(
-        `/api/workspaces/${workspaceId}/design/revisions`,
-      );
-    },
-    updateRevision(workspaceId: string, id: string, body: { status?: string; feedback?: string }) {
-      return request<{ revision: DesignRevision }>(
-        `/api/workspaces/${workspaceId}/design/revisions/${id}`,
-        { method: "PATCH", body },
-      );
-    },
-    createAsset(
-      workspaceId: string,
-      body: { name: string; kind?: string; projectId?: string; category?: string },
-    ) {
-      return request<{ asset: DesignAsset }>(`/api/workspaces/${workspaceId}/design/assets`, {
-        method: "POST",
-        body,
-      });
-    },
-  },
-
-  designPm: {
-    getHub(workspaceId: string) {
-      return request<DesignPmHub>(`/api/workspaces/${workspaceId}/design/pm/hub`);
-    },
-    listProjects(workspaceId: string) {
-      return request<{ projects: DesignPmProjectListItem[] }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects`,
-      );
-    },
-    getProject(workspaceId: string, projectId: string) {
-      return request<DesignPmProjectReview>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}`,
-      );
-    },
-    createProject(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ project: DesignProject }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects`,
-        {
-          method: "POST",
-          body,
-        },
-      );
-    },
-    linkProjectClients(
-      workspaceId: string,
-      projectId: string,
-      body: { clientUserIds: string[] },
-    ) {
-      return request<{ project: DesignProject }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/client-access`,
-        { method: "POST", body },
-      );
-    },
-    updateProject(workspaceId: string, projectId: string, body: Record<string, unknown>) {
-      return request<{ project: DesignProject }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}`,
-        { method: "PATCH", body },
-      );
-    },
-    archiveProject(workspaceId: string, projectId: string) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}`,
-        { method: "DELETE" },
-      );
-    },
-    getKanban(workspaceId: string, projectId: string) {
-      return request<DesignBoard>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/kanban`,
-      );
-    },
-    createTask(workspaceId: string, projectId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignTask }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/tasks`,
-        { method: "POST", body },
-      );
-    },
-    updateTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignTask }>(
-        `/api/workspaces/${workspaceId}/design/pm/tasks/${taskId}`,
-        { method: "PATCH", body },
-      );
-    },
-    deleteTask(workspaceId: string, taskId: string) {
-      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/design/pm/tasks/${taskId}`, {
-        method: "DELETE",
-      });
-    },
-    listProjectComments(workspaceId: string, projectId: string, taskId?: string) {
-      const q = taskId ? `?taskId=${encodeURIComponent(taskId)}` : "";
-      return request<{ comments: DesignPmComment[] }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/comments${q}`,
-      );
-    },
-    moveTask(
-      workspaceId: string,
-      taskId: string,
-      body: { listId?: string; order?: number; status?: string },
-    ) {
-      return request<{ task: DesignTask }>(
-        `/api/workspaces/${workspaceId}/design/pm/tasks/${taskId}/move`,
-        { method: "PATCH", body },
-      );
-    },
-    getCalendarReview(workspaceId: string) {
-      return request<DesignPmCalendarReview>(
-        `/api/workspaces/${workspaceId}/design/pm/calendar/review`,
-      );
-    },
-    postCalendarComment(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignPmComment }>(
-        `/api/workspaces/${workspaceId}/design/pm/calendar/comments`,
-        { method: "POST", body },
-      );
-    },
-    getWorkflow(workspaceId: string) {
-      return request<DesignPmWorkflow>(`/api/workspaces/${workspaceId}/design/pm/workflow`);
-    },
-    getAnalytics(workspaceId: string) {
-      return request<DesignPmAnalytics>(`/api/workspaces/${workspaceId}/design/pm/analytics`);
-    },
-    listClients(workspaceId: string) {
-      return request<{ clients: DesignClient[] }>(
-        `/api/workspaces/${workspaceId}/design/pm/clients`,
-      );
-    },
-    createClient(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ client: DesignClient }>(`/api/workspaces/${workspaceId}/design/pm/clients`, {
-        method: "POST",
-        body,
-      });
-    },
-    updateClient(workspaceId: string, clientId: string, body: Record<string, unknown>) {
-      return request<{ client: DesignClient }>(
-        `/api/workspaces/${workspaceId}/design/pm/clients/${clientId}`,
-        { method: "PATCH", body },
-      );
-    },
-    getClient(workspaceId: string, clientId: string) {
-      return request<DesignPmClientDetail>(
-        `/api/workspaces/${workspaceId}/design/pm/clients/${clientId}`,
-      );
-    },
-    archiveClient(workspaceId: string, clientId: string) {
-      return request<{ client: DesignClient }>(
-        `/api/workspaces/${workspaceId}/design/pm/clients/${clientId}/archive`,
-        { method: "POST" },
-      );
-    },
-    getProjectCalendar(workspaceId: string, projectId: string) {
-      return request<DesignPmProjectCalendar>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/calendar`,
-      );
-    },
-    listDeliverables(workspaceId: string, projectId?: string) {
-      const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
-      return request<{ deliverables: DesignDeliverable[] }>(
-        `/api/workspaces/${workspaceId}/design/pm/deliverables${q}`,
-      );
-    },
-    createDeliverable(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ deliverable: DesignDeliverable }>(
-        `/api/workspaces/${workspaceId}/design/pm/deliverables`,
-        { method: "POST", body },
-      );
-    },
-    postComment(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignPmComment }>(
-        `/api/workspaces/${workspaceId}/design/pm/comments`,
-        { method: "POST", body },
-      );
-    },
-    getProjectDiscussion(workspaceId: string, projectId: string) {
-      return request<DesignPmProjectDiscussion>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/discussion`,
-      );
-    },
-    postProjectDiscussion(
-      workspaceId: string,
-      projectId: string,
-      body: {
-        content?: string;
-        parentMessageId?: string;
-        mentionedUserIds?: string[];
-        attachments?: Array<{ name: string; url: string; mimeType?: string }>;
-      },
-    ) {
-      return request<{ message: DesignPmDiscussionMessage }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/discussion`,
-        { method: "POST", body },
-      );
-    },
-    pinProjectDiscussion(
-      workspaceId: string,
-      projectId: string,
-      messageId: string,
-      pinned: boolean,
-    ) {
-      return request<{ message: DesignPmDiscussionMessage }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/discussion/${messageId}/pin`,
-        { method: "PATCH", body: { pinned } },
-      );
-    },
-    deleteProjectDiscussion(workspaceId: string, projectId: string, messageId: string) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/discussion/${messageId}`,
-        { method: "DELETE" },
-      );
-    },
-    uploadProjectFile(
-      workspaceId: string,
-      projectId: string,
-      file: File,
-      meta?: { title?: string; taskId?: string; category?: string; note?: string },
-    ) {
-      const form = new FormData();
-      form.append("file", file);
-      if (meta?.title) form.append("title", meta.title);
-      if (meta?.taskId) form.append("taskId", meta.taskId);
-      if (meta?.category) form.append("category", meta.category);
-      if (meta?.note) form.append("note", meta.note);
-      return uploadFormData<{ upload: unknown; fileUrl: string }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/files`,
-        form,
-      );
-    },
-    postProjectFileComment(workspaceId: string, projectId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignPmComment }>(
-        `/api/workspaces/${workspaceId}/design/pm/projects/${projectId}/files/comments`,
-        { method: "POST", body: { ...body, projectId } },
-      );
-    },
-    markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/pm/notifications/read`,
-        { method: "PATCH", body: { ids } },
-      );
-    },
-  },
-
-  designWorkflow: {
-    getCalendar(workspaceId: string, params?: Record<string, string>) {
-      const qs = params ? `?${new URLSearchParams(params)}` : "";
-      return request<DesignWorkflowCalendar>(
-        `/api/workspaces/${workspaceId}/design/workflow/calendar${qs}`,
-      );
-    },
-    getTeam(workspaceId: string) {
-      return request<DesignWorkflowTeam>(`/api/workspaces/${workspaceId}/design/workflow/team`);
-    },
-    createEntry(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ entry: DesignWorkflowEntry }>(
-        `/api/workspaces/${workspaceId}/design/workflow/entries`,
-        { method: "POST", body },
-      );
-    },
-    updateEntry(workspaceId: string, entryId: string, body: Record<string, unknown>) {
-      return request<{ entry: DesignWorkflowEntry }>(
-        `/api/workspaces/${workspaceId}/design/workflow/entries/${entryId}`,
-        { method: "PATCH", body },
-      );
-    },
-    listDailyReports(workspaceId: string, params?: Record<string, string>) {
-      const qs = params ? `?${new URLSearchParams(params)}` : "";
-      return request<{ reports: DesignWorkflowEntry[] }>(
-        `/api/workspaces/${workspaceId}/design/workflow/daily-reports${qs}`,
-      );
-    },
-    createDailyReport(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ report: DesignWorkflowEntry }>(
-        `/api/workspaces/${workspaceId}/design/workflow/daily-reports`,
-        { method: "POST", body },
-      );
-    },
-    postTaskProgress(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignTask; progress: unknown }>(
-        `/api/workspaces/${workspaceId}/design/workflow/tasks/${taskId}/progress`,
-        { method: "POST", body },
-      );
-    },
-    postComment(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignWorkflowComment }>(
-        `/api/workspaces/${workspaceId}/design/workflow/comments`,
-        { method: "POST", body },
-      );
-    },
-    getAnalytics(workspaceId: string) {
-      return request<DesignWorkflowAnalytics>(
-        `/api/workspaces/${workspaceId}/design/workflow/analytics/workflow`,
-      );
-    },
-    assignPmNote(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ entry: DesignWorkflowEntry }>(
-        `/api/workspaces/${workspaceId}/design/workflow/assign`,
-        { method: "POST", body },
-      );
-    },
-  },
-
-  designApprovals: {
-    list(workspaceId: string, params?: Record<string, string>) {
-      const qs = params ? `?${new URLSearchParams(params)}` : "";
-      return request<DesignApprovalListResponse>(
-        `/api/workspaces/${workspaceId}/design/approvals${qs}`,
-      );
-    },
-    get(workspaceId: string, approvalId: string) {
-      return request<DesignApprovalDetailResponse>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}`,
-      );
-    },
-    approve(workspaceId: string, approvalId: string, body: Record<string, unknown>) {
-      return request<{ approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/approve`,
-        { method: "POST", body },
-      );
-    },
-    reject(workspaceId: string, approvalId: string, body: { reason: string; note?: string }) {
-      return request<{ approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/reject`,
-        { method: "POST", body },
-      );
-    },
-    requestRevision(
-      workspaceId: string,
-      approvalId: string,
-      body: { instructions: string; dueDate?: string; note?: string },
-    ) {
-      return request<{ approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/revision`,
-        { method: "POST", body },
-      );
-    },
-    postComment(workspaceId: string, approvalId: string, body: Record<string, unknown>) {
-      return request<{ comment: DesignApprovalCommentItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/comments`,
-        { method: "POST", body },
-      );
-    },
-    createSubmission(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ submission: unknown; approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/submissions`,
-        { method: "POST", body },
-      );
-    },
-    getAnalytics(workspaceId: string) {
-      return request<DesignApprovalAnalytics>(
-        `/api/workspaces/${workspaceId}/design/approvals/analytics/approvals`,
-      );
-    },
-    pendingDeliverables(workspaceId: string) {
-      return request<{ deliverables: DesignDeliverable[] }>(
-        `/api/workspaces/${workspaceId}/design/approvals/deliverables/pending`,
-      );
-    },
-    clientFeedback(
-      workspaceId: string,
-      approvalId: string,
-      body: { clientStatus: string; feedback?: string },
-    ) {
-      return request<{ approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/approvals/${approvalId}/client-feedback`,
-        { method: "POST", body },
-      );
-    },
-  },
-
-  socialManager: {
-    getHub(workspaceId: string) {
-      return request<SocialMediaHub>(`/api/workspaces/${workspaceId}/design/social/hub`);
-    },
-    createPost(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ post: DesignContentPost }>(
-        `/api/workspaces/${workspaceId}/design/social/posts`,
-        {
-          method: "POST",
-          body,
-        },
-      );
-    },
-    updatePost(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ post: DesignContentPost }>(
-        `/api/workspaces/${workspaceId}/design/social/posts/${id}`,
-        {
-          method: "PATCH",
-          body,
-        },
-      );
-    },
-    duplicatePost(workspaceId: string, id: string) {
-      return request<{ post: DesignContentPost }>(
-        `/api/workspaces/${workspaceId}/design/social/posts/${id}/duplicate`,
-        { method: "POST" },
-      );
-    },
-    deletePost(workspaceId: string, id: string) {
-      return request<void>(`/api/workspaces/${workspaceId}/design/social/posts/${id}`, {
-        method: "DELETE",
-      });
-    },
-    getBudget(workspaceId: string, campaignId?: string) {
-      const qs = campaignId ? `?campaignId=${campaignId}` : "";
-      return request<BudgetOverview>(`/api/workspaces/${workspaceId}/design/social/budget${qs}`);
-    },
-    upsertPlatformAllocation(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ allocation: PlatformBudgetAllocation }>(
-        `/api/workspaces/${workspaceId}/design/social/platform-allocations`,
-        { method: "POST", body },
-      );
-    },
-    savePostPromotion(workspaceId: string, postId: string, body: Record<string, unknown>) {
-      return request<{ promotion: ContentPromotion }>(
-        `/api/workspaces/${workspaceId}/design/social/posts/${postId}/promotion`,
-        { method: "POST", body },
-      );
-    },
-    createBudgetRequest(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ request: BudgetRequest }>(
-        `/api/workspaces/${workspaceId}/design/social/budget-requests`,
-        { method: "POST", body },
-      );
-    },
-    createCreativeRequest(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ request: DesignCreativeRequest }>(
-        `/api/workspaces/${workspaceId}/design/social/creative-requests`,
-        { method: "POST", body },
-      );
-    },
-    updateCreativeRequest(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ request: DesignCreativeRequest }>(
-        `/api/workspaces/${workspaceId}/design/social/creative-requests/${id}`,
-        { method: "PATCH", body },
-      );
-    },
-    markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/social/notifications/read`,
-        {
-          method: "POST",
-          body: { ids },
-        },
-      );
-    },
-  },
-
-  marketingManager: {
-    getHub(workspaceId: string) {
-      return request<MarketingHub>(`/api/workspaces/${workspaceId}/design/marketing/hub`);
-    },
-    getBudget(workspaceId: string, campaignId?: string) {
-      const qs = campaignId ? `?campaignId=${campaignId}` : "";
-      return request<BudgetOverview>(`/api/workspaces/${workspaceId}/design/marketing/budget${qs}`);
-    },
-    createCampaign(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ campaign: DesignCampaign }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns`,
-        {
-          method: "POST",
-          body,
-        },
-      );
-    },
-    updateCampaign(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ campaign: DesignCampaign }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns/${id}`,
-        { method: "PATCH", body },
-      );
-    },
-    updateCampaignBudget(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ campaign: DesignCampaign }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns/${id}/budget`,
-        { method: "PATCH", body },
-      );
-    },
-    setDepartmentBudgets(
-      workspaceId: string,
-      campaignId: string,
-      allocations: Record<string, unknown>[],
-    ) {
-      return request<{ allocations: MarketingDepartmentBudget[] }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns/${campaignId}/department-budgets`,
-        { method: "PUT", body: { allocations } },
-      );
-    },
-    upsertStrategy(workspaceId: string, campaignId: string, body: Record<string, unknown>) {
-      return request<{ strategy: MarketingStrategy }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns/${campaignId}/strategy`,
-        { method: "PUT", body },
-      );
-    },
-    createCalendarEvent(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ event: DesignCalendarEvent }>(
-        `/api/workspaces/${workspaceId}/design/marketing/calendar-events`,
-        { method: "POST", body },
-      );
-    },
-    createReport(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ report: MarketingReport }>(
-        `/api/workspaces/${workspaceId}/design/marketing/reports`,
-        { method: "POST", body },
-      );
-    },
-    createApproval(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ approval: MarketingApproval }>(
-        `/api/workspaces/${workspaceId}/design/marketing/approvals`,
-        { method: "POST", body },
-      );
-    },
-    reviewApproval(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ approval: MarketingApproval }>(
-        `/api/workspaces/${workspaceId}/design/marketing/approvals/${id}`,
-        { method: "PATCH", body },
-      );
-    },
-    createResource(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ resource: MarketingResource }>(
-        `/api/workspaces/${workspaceId}/design/marketing/resources`,
-        { method: "POST", body },
-      );
-    },
-    reviewBudgetRequest(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ request: BudgetRequest }>(
-        `/api/workspaces/${workspaceId}/design/marketing/budget-requests/${id}`,
-        { method: "PATCH", body },
-      );
-    },
-    getFinancial(workspaceId: string, campaignId?: string) {
-      const qs = campaignId ? `?campaignId=${campaignId}` : "";
-      return request<MarketingFinancialOverview>(
-        `/api/workspaces/${workspaceId}/design/marketing/financial${qs}`,
-      );
-    },
-    generateReport(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ report: MarketingReport }>(
-        `/api/workspaces/${workspaceId}/design/marketing/reports/generate`,
-        { method: "POST", body },
-      );
-    },
-    getReport(workspaceId: string, id: string) {
-      return request<{ report: MarketingReport }>(
-        `/api/workspaces/${workspaceId}/design/marketing/reports/${id}`,
-      );
-    },
-    createPlan(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ plan: MarketingPlan }>(
-        `/api/workspaces/${workspaceId}/design/marketing/plans`,
-        {
-          method: "POST",
-          body,
-        },
-      );
-    },
-    updatePlan(workspaceId: string, id: string, body: Record<string, unknown>) {
-      return request<{ plan: MarketingPlan }>(
-        `/api/workspaces/${workspaceId}/design/marketing/plans/${id}`,
-        {
-          method: "PATCH",
-          body,
-        },
-      );
-    },
-    duplicatePlan(workspaceId: string, id: string) {
-      return request<{ plan: MarketingPlan }>(
-        `/api/workspaces/${workspaceId}/design/marketing/plans/${id}/duplicate`,
-        { method: "POST" },
-      );
-    },
-    archivePlan(workspaceId: string, id: string) {
-      return request<{ plan: MarketingPlan }>(
-        `/api/workspaces/${workspaceId}/design/marketing/plans/${id}/archive`,
-        { method: "PATCH" },
-      );
-    },
-    startLaunchWorkflow(workspaceId: string, campaignId: string, body: Record<string, unknown>) {
-      return request<{ approvals: MarketingApproval[] }>(
-        `/api/workspaces/${workspaceId}/design/marketing/campaigns/${campaignId}/launch-workflow`,
-        { method: "POST", body },
-      );
-    },
-    getContentCalendar(
-      workspaceId: string,
-      params?: { from?: string; to?: string },
-    ) {
-      const qs = new URLSearchParams();
-      if (params?.from) qs.set("from", params.from);
-      if (params?.to) qs.set("to", params.to);
-      const q = qs.toString();
-      return request<MarketingContentCalendar>(
-        `/api/workspaces/${workspaceId}/design/marketing/content-calendar${q ? `?${q}` : ""}`,
-      );
-    },
-    createContentPost(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ post: DesignContentPost }>(
-        `/api/workspaces/${workspaceId}/design/marketing/content-posts`,
-        { method: "POST", body },
-      );
-    },
-    createCreativeRequest(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ request: DesignCreativeRequest }>(
-        `/api/workspaces/${workspaceId}/design/marketing/creative-requests`,
-        { method: "POST", body },
-      );
-    },
-  },
-
-  graphicDesigner: {
-    getHub(workspaceId: string) {
-      return request<GraphicDesignerHub>(`/api/workspaces/${workspaceId}/design/designer/hub`);
-    },
-    updateTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: DesignerTask }>(
-        `/api/workspaces/${workspaceId}/design/designer/tasks/${taskId}`,
-        { method: "PATCH", body },
-      );
-    },
-    createUpload(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ upload: CreativeUpload }>(
-        `/api/workspaces/${workspaceId}/design/designer/uploads`,
-        { method: "POST", body },
-      );
-    },
-    addUploadVersion(workspaceId: string, uploadId: string, body: Record<string, unknown>) {
-      return request<{ upload: CreativeUpload }>(
-        `/api/workspaces/${workspaceId}/design/designer/uploads/${uploadId}/versions`,
-        { method: "POST", body },
-      );
-    },
-    addFeedback(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ comment: FeedbackComment }>(
-        `/api/workspaces/${workspaceId}/design/designer/feedback`,
-        { method: "POST", body },
-      );
-    },
-    submitApproval(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ approval: DesignerApproval }>(
-        `/api/workspaces/${workspaceId}/design/designer/approvals`,
-        { method: "POST", body },
-      );
-    },
-    markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/designer/notifications/read`,
-        { method: "POST", body: { ids } },
-      );
-    },
-    addTaskComment(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ comment: FeedbackComment }>(
-        `/api/workspaces/${workspaceId}/design/designer/tasks/${taskId}/comments`,
-        { method: "POST", body },
-      );
-    },
-  },
-
-  designClient: {
-    getHub(workspaceId: string) {
-      return request<{ hub: DesignClientHub }>(
-        `/api/workspaces/${workspaceId}/design/client/hub`,
-      );
-    },
-    getProject(workspaceId: string, projectId: string) {
-      return request<DesignClientProjectDetail>(
-        `/api/workspaces/${workspaceId}/design/client/projects/${projectId}`,
-      );
-    },
-    clientFeedback(
-      workspaceId: string,
-      approvalId: string,
-      body: { clientStatus: string; feedback?: string },
-    ) {
-      return request<{ approval: DesignApprovalItem }>(
-        `/api/workspaces/${workspaceId}/design/client/approvals/${approvalId}/feedback`,
-        { method: "POST", body },
-      );
-    },
-    postComment(workspaceId: string, approvalId: string, body: { body: string }) {
-      return request<{ comment: DesignApprovalCommentItem }>(
-        `/api/workspaces/${workspaceId}/design/client/approvals/${approvalId}/comments`,
-        { method: "POST", body },
-      );
-    },
-    markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/design/client/notifications/read`,
-        { method: "POST", body: { ids } },
-      );
-    },
-  },
-
   health() {
     return request<{ ok: boolean }>("/api/health", { anonymous: true });
+  },
+
+  roadmap: {
+    list(workspaceId: string, params?: { projectId?: string }) {
+      const q = params?.projectId ? `?projectId=${params.projectId}` : "";
+      return request<{ roadmaps: WorkspaceRoadmap[] }>(
+        `/api/workspaces/${workspaceId}/roadmap${q}`,
+      );
+    },
+    create(workspaceId: string, body: { title: string; description?: string; projectId?: string }) {
+      return request<{ roadmap: WorkspaceRoadmap }>(`/api/workspaces/${workspaceId}/roadmap`, {
+        method: "POST",
+        body,
+      });
+    },
+    update(
+      workspaceId: string,
+      roadmapId: string,
+      body: { title?: string; description?: string; projectId?: string | null },
+    ) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}`,
+        { method: "PATCH", body },
+      );
+    },
+    remove(workspaceId: string, roadmapId: string) {
+      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/roadmap/${roadmapId}`, {
+        method: "DELETE",
+      });
+    },
+    addPhase(workspaceId: string, roadmapId: string, body: Record<string, unknown>) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases`,
+        { method: "POST", body },
+      );
+    },
+    updatePhase(
+      workspaceId: string,
+      roadmapId: string,
+      phaseId: string,
+      body: Record<string, unknown>,
+    ) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases/${phaseId}`,
+        { method: "PATCH", body },
+      );
+    },
+    deletePhase(workspaceId: string, roadmapId: string, phaseId: string) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases/${phaseId}`,
+        { method: "DELETE" },
+      );
+    },
+    addItem(
+      workspaceId: string,
+      roadmapId: string,
+      phaseId: string,
+      body: Record<string, unknown>,
+    ) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases/${phaseId}/items`,
+        { method: "POST", body },
+      );
+    },
+    updateItem(
+      workspaceId: string,
+      roadmapId: string,
+      phaseId: string,
+      itemId: string,
+      body: Record<string, unknown>,
+    ) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases/${phaseId}/items/${itemId}`,
+        { method: "PATCH", body },
+      );
+    },
+    deleteItem(workspaceId: string, roadmapId: string, phaseId: string, itemId: string) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/phases/${phaseId}/items/${itemId}`,
+        { method: "DELETE" },
+      );
+    },
+    addComment(workspaceId: string, roadmapId: string, itemId: string, message: string) {
+      return request<{ roadmap: WorkspaceRoadmap }>(
+        `/api/workspaces/${workspaceId}/roadmap/${roadmapId}/items/${itemId}/comments`,
+        { method: "POST", body: { message } },
+      );
+    },
   },
 
   startup: {
@@ -2427,6 +1742,52 @@ export const api = {
         { method: "PATCH", body },
       );
     },
+    deleteProject(workspaceId: string, projectId: string, hard = false) {
+      const q = hard ? "?hard=true" : "";
+      return request<{ deleted?: boolean; project?: StartupProject }>(
+        `/api/workspaces/${workspaceId}/startup/projects/${projectId}${q}`,
+        { method: "DELETE" },
+      );
+    },
+    listTeams(workspaceId: string) {
+      return request<{ teams: StartupTeam[] }>(`/api/workspaces/${workspaceId}/startup/teams`);
+    },
+    createTeam(workspaceId: string, body: Record<string, unknown>) {
+      return request<{ team: StartupTeam }>(`/api/workspaces/${workspaceId}/startup/teams`, {
+        method: "POST",
+        body,
+      });
+    },
+    updateTeam(workspaceId: string, teamId: string, body: Record<string, unknown>) {
+      return request<{ team: StartupTeam }>(
+        `/api/workspaces/${workspaceId}/startup/teams/${teamId}`,
+        { method: "PATCH", body },
+      );
+    },
+    deleteTeam(workspaceId: string, teamId: string) {
+      return request<{ deleted: boolean }>(
+        `/api/workspaces/${workspaceId}/startup/teams/${teamId}`,
+        { method: "DELETE" },
+      );
+    },
+    assignProjectToTeam(workspaceId: string, teamId: string, projectId: string) {
+      return request<{ team: StartupTeam; project: StartupProject }>(
+        `/api/workspaces/${workspaceId}/startup/teams/${teamId}/assign-project`,
+        { method: "POST", body: { projectId } },
+      );
+    },
+    ensureProjectConversation(workspaceId: string, projectId: string) {
+      return request<{ conversation: { id: string; name?: string; linkedStartupProjectId?: string } }>(
+        `/api/workspaces/${workspaceId}/startup/projects/${projectId}/conversation`,
+        { method: "POST", body: {} },
+      );
+    },
+    generateProjectReport(workspaceId: string, projectId: string) {
+      return request<{ report: StartupProjectReport }>(
+        `/api/workspaces/${workspaceId}/startup/projects/${projectId}/reports`,
+        { method: "POST", body: {} },
+      );
+    },
     listSprints(workspaceId: string, projectId?: string) {
       const q = projectId ? `?projectId=${projectId}` : "";
       return request<{ sprints: StartupSprint[] }>(
@@ -2434,10 +1795,10 @@ export const api = {
       );
     },
     createSprint(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ sprint: StartupSprint }>(
-        `/api/workspaces/${workspaceId}/startup/sprints`,
-        { method: "POST", body },
-      );
+      return request<{ sprint: StartupSprint }>(`/api/workspaces/${workspaceId}/startup/sprints`, {
+        method: "POST",
+        body,
+      });
     },
     updateSprint(workspaceId: string, sprintId: string, body: Record<string, unknown>) {
       return request<{ sprint: StartupSprint }>(
@@ -2446,18 +1807,14 @@ export const api = {
       );
     },
     listTasks(workspaceId: string, params?: Record<string, string>) {
-      const q = params
-        ? `?${new URLSearchParams(params).toString()}`
-        : "";
-      return request<{ tasks: StartupTask[] }>(
-        `/api/workspaces/${workspaceId}/startup/tasks${q}`,
-      );
+      const q = params ? `?${new URLSearchParams(params).toString()}` : "";
+      return request<{ tasks: StartupTask[] }>(`/api/workspaces/${workspaceId}/startup/tasks${q}`);
     },
     createTask(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ task: StartupTask }>(
-        `/api/workspaces/${workspaceId}/startup/tasks`,
-        { method: "POST", body },
-      );
+      return request<{ task: StartupTask }>(`/api/workspaces/${workspaceId}/startup/tasks`, {
+        method: "POST",
+        body,
+      });
     },
     updateTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
       return request<{ task: StartupTask }>(
@@ -2473,21 +1830,19 @@ export const api = {
     },
     listBugs(workspaceId: string, projectId?: string) {
       const q = projectId ? `?projectId=${projectId}` : "";
-      return request<{ bugs: StartupBug[] }>(
-        `/api/workspaces/${workspaceId}/startup/bugs${q}`,
-      );
+      return request<{ bugs: StartupBug[] }>(`/api/workspaces/${workspaceId}/startup/bugs${q}`);
     },
     createBug(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ bug: StartupBug }>(
-        `/api/workspaces/${workspaceId}/startup/bugs`,
-        { method: "POST", body },
-      );
+      return request<{ bug: StartupBug }>(`/api/workspaces/${workspaceId}/startup/bugs`, {
+        method: "POST",
+        body,
+      });
     },
     updateBug(workspaceId: string, bugId: string, body: Record<string, unknown>) {
-      return request<{ bug: StartupBug }>(
-        `/api/workspaces/${workspaceId}/startup/bugs/${bugId}`,
-        { method: "PATCH", body },
-      );
+      return request<{ bug: StartupBug }>(`/api/workspaces/${workspaceId}/startup/bugs/${bugId}`, {
+        method: "PATCH",
+        body,
+      });
     },
     listDeployments(workspaceId: string, projectId?: string) {
       const q = projectId ? `?projectId=${projectId}` : "";
@@ -2521,27 +1876,24 @@ export const api = {
     },
     listKpis(workspaceId: string, projectId?: string) {
       const q = projectId ? `?projectId=${projectId}` : "";
-      return request<{ kpis: StartupKpi[] }>(
-        `/api/workspaces/${workspaceId}/startup/kpis${q}`,
-      );
+      return request<{ kpis: StartupKpi[] }>(`/api/workspaces/${workspaceId}/startup/kpis${q}`);
     },
     createKpi(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ kpi: StartupKpi }>(
-        `/api/workspaces/${workspaceId}/startup/kpis`,
-        { method: "POST", body },
-      );
+      return request<{ kpi: StartupKpi }>(`/api/workspaces/${workspaceId}/startup/kpis`, {
+        method: "POST",
+        body,
+      });
     },
     updateKpi(workspaceId: string, kpiId: string, body: Record<string, unknown>) {
-      return request<{ kpi: StartupKpi }>(
-        `/api/workspaces/${workspaceId}/startup/kpis/${kpiId}`,
-        { method: "PATCH", body },
-      );
+      return request<{ kpi: StartupKpi }>(`/api/workspaces/${workspaceId}/startup/kpis/${kpiId}`, {
+        method: "PATCH",
+        body,
+      });
     },
     deleteKpi(workspaceId: string, kpiId: string) {
-      return request<{ deleted: boolean }>(
-        `/api/workspaces/${workspaceId}/startup/kpis/${kpiId}`,
-        { method: "DELETE" },
-      );
+      return request<{ deleted: boolean }>(`/api/workspaces/${workspaceId}/startup/kpis/${kpiId}`, {
+        method: "DELETE",
+      });
     },
     listDailyLogs(workspaceId: string, params?: { mine?: string; userId?: string }) {
       const q = params
@@ -2592,13 +1944,14 @@ export const api = {
     uploadDocument(
       workspaceId: string,
       file: File,
-      meta?: { title?: string; docType?: string; content?: string },
+      meta?: { title?: string; docType?: string; content?: string; projectId?: string },
     ) {
       const form = new FormData();
       form.append("file", file);
       if (meta?.title) form.append("title", meta.title);
       if (meta?.docType) form.append("docType", meta.docType);
       if (meta?.content) form.append("content", meta.content);
+      if (meta?.projectId) form.append("projectId", meta.projectId);
       return uploadFormData<{ document: StartupDocument }>(
         `/api/workspaces/${workspaceId}/startup/documents/upload`,
         form,
@@ -2610,10 +1963,10 @@ export const api = {
       );
     },
     markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/startup/notifications/read`,
-        { method: "POST", body: { ids } },
-      );
+      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/startup/notifications/read`, {
+        method: "POST",
+        body: { ids },
+      });
     },
     listActivity(workspaceId: string) {
       return request<{ activity: StartupActivityItem[] }>(
@@ -2655,10 +2008,10 @@ export const api = {
       );
     },
     createEmployee(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ employee: HrEmployee }>(
-        `/api/workspaces/${workspaceId}/hr/employees`,
-        { method: "POST", body },
-      );
+      return request<{ employee: HrEmployee }>(`/api/workspaces/${workspaceId}/hr/employees`, {
+        method: "POST",
+        body,
+      });
     },
     provisionEmployee(
       workspaceId: string,
@@ -2696,19 +2049,18 @@ export const api = {
       );
     },
     deleteEmployee(workspaceId: string, employeeId: string) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/hr/employees/${employeeId}`,
-        { method: "DELETE" },
-      );
+      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/hr/employees/${employeeId}`, {
+        method: "DELETE",
+      });
     },
     getProfile(workspaceId: string) {
       return request<{ employee: HrEmployee }>(`/api/workspaces/${workspaceId}/hr/profile`);
     },
     updateProfile(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ employee: HrEmployee }>(
-        `/api/workspaces/${workspaceId}/hr/profile`,
-        { method: "PATCH", body },
-      );
+      return request<{ employee: HrEmployee }>(`/api/workspaces/${workspaceId}/hr/profile`, {
+        method: "PATCH",
+        body,
+      });
     },
     listAttendance(workspaceId: string, params?: Record<string, string>) {
       const q = params ? `?${new URLSearchParams(params)}` : "";
@@ -2730,15 +2082,13 @@ export const api = {
     },
     listLeaves(workspaceId: string, params?: { status?: string }) {
       const q = params?.status ? `?status=${params.status}` : "";
-      return request<{ leaves: HrLeaveRequest[] }>(
-        `/api/workspaces/${workspaceId}/hr/leaves${q}`,
-      );
+      return request<{ leaves: HrLeaveRequest[] }>(`/api/workspaces/${workspaceId}/hr/leaves${q}`);
     },
     requestLeave(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ leave: HrLeaveRequest }>(
-        `/api/workspaces/${workspaceId}/hr/leaves`,
-        { method: "POST", body },
-      );
+      return request<{ leave: HrLeaveRequest }>(`/api/workspaces/${workspaceId}/hr/leaves`, {
+        method: "POST",
+        body,
+      });
     },
     approveLeave(workspaceId: string, leaveId: string, body?: { hrComment?: string }) {
       return request<{ leave: HrLeaveRequest }>(
@@ -2759,20 +2109,42 @@ export const api = {
       );
     },
     listPayroll(workspaceId: string) {
-      return request<{ payroll: HrPayroll[] }>(
-        `/api/workspaces/${workspaceId}/hr/payroll`,
-      );
+      return request<{ payroll: HrPayroll[] }>(`/api/workspaces/${workspaceId}/hr/payroll`);
     },
-    generatePayroll(workspaceId: string, body?: { period?: string }) {
-      return request<{ payroll: HrPayroll }>(
-        `/api/workspaces/${workspaceId}/hr/payroll/generate`,
-        { method: "POST", body: body ?? {} },
-      );
+    generatePayroll(
+      workspaceId: string,
+      body?: { period?: string; month?: number; year?: number },
+    ) {
+      return request<{ payroll: HrPayroll }>(`/api/workspaces/${workspaceId}/hr/payroll/generate`, {
+        method: "POST",
+        body: body ?? {},
+      });
     },
-    markPayrollPaid(workspaceId: string, payrollId: string) {
+    markPayrollPaid(
+      workspaceId: string,
+      payrollId: string,
+      body: { lineId?: string; employeeId?: string },
+    ) {
       return request<{ payroll: HrPayroll }>(
         `/api/workspaces/${workspaceId}/hr/payroll/${payrollId}/mark-paid`,
-        { method: "POST", body: {} },
+        { method: "POST", body },
+      );
+    },
+    search(workspaceId: string, q: string) {
+      const params = new URLSearchParams({ q });
+      return request<{
+        results: Array<{
+          kind: string;
+          id: string;
+          title: string;
+          subtitle?: string;
+          href: string;
+        }>;
+      }>(`/api/workspaces/${workspaceId}/hr/search?${params}`);
+    },
+    getEmployeeHistory(workspaceId: string, employeeId: string) {
+      return request<{ employee: HrEmployee; auditEvents: unknown[]; archives: unknown[] }>(
+        `/api/workspaces/${workspaceId}/hr/employees/${employeeId}/history`,
       );
     },
     listDocuments(workspaceId: string, params?: { employeeId?: string }) {
@@ -2784,7 +2156,15 @@ export const api = {
     uploadDocument(
       workspaceId: string,
       file: File,
-      meta?: { title?: string; docType?: string; userId?: string; employeeId?: string },
+      meta?: {
+        title?: string;
+        docType?: string;
+        userId?: string;
+        employeeId?: string;
+        destinationType?: "employee" | "employees" | "department" | "company";
+        userIds?: string[];
+        departmentId?: string;
+      },
     ) {
       const form = new FormData();
       form.append("file", file);
@@ -2792,7 +2172,12 @@ export const api = {
       if (meta?.docType) form.append("docType", meta.docType);
       if (meta?.userId) form.append("userId", meta.userId);
       if (meta?.employeeId) form.append("employeeId", meta.employeeId);
-      return uploadFormData<{ document: HrDocument }>(
+      if (meta?.destinationType) form.append("destinationType", meta.destinationType);
+      if (meta?.departmentId) form.append("departmentId", meta.departmentId);
+      if (meta?.userIds?.length) {
+        for (const id of meta.userIds) form.append("userIds[]", id);
+      }
+      return uploadFormData<{ document: HrDocument } | { documents: HrDocument[]; count: number }>(
         `/api/workspaces/${workspaceId}/hr/documents/upload`,
         form,
       );
@@ -2808,6 +2193,18 @@ export const api = {
         { method: "POST", body },
       );
     },
+    updateRecruitment(workspaceId: string, recruitmentId: string, body: Record<string, unknown>) {
+      return request<{ recruitment: HrRecruitment }>(
+        `/api/workspaces/${workspaceId}/hr/recruitment/${recruitmentId}`,
+        { method: "PATCH", body },
+      );
+    },
+    deleteRecruitment(workspaceId: string, recruitmentId: string) {
+      return request<{ ok: boolean }>(
+        `/api/workspaces/${workspaceId}/hr/recruitment/${recruitmentId}`,
+        { method: "DELETE" },
+      );
+    },
     listCandidates(workspaceId: string, recruitmentId?: string) {
       const q = recruitmentId ? `?recruitmentId=${recruitmentId}` : "";
       return request<{ candidates: HrCandidate[] }>(
@@ -2815,10 +2212,10 @@ export const api = {
       );
     },
     createCandidate(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ candidate: HrCandidate }>(
-        `/api/workspaces/${workspaceId}/hr/candidates`,
-        { method: "POST", body },
-      );
+      return request<{ candidate: HrCandidate }>(`/api/workspaces/${workspaceId}/hr/candidates`, {
+        method: "POST",
+        body,
+      });
     },
     updateCandidate(workspaceId: string, candidateId: string, body: Record<string, unknown>) {
       return request<{ candidate: HrCandidate }>(
@@ -2828,15 +2225,13 @@ export const api = {
     },
     listRequests(workspaceId: string, params?: { status?: string }) {
       const q = params?.status ? `?status=${params.status}` : "";
-      return request<{ requests: HrRequest[] }>(
-        `/api/workspaces/${workspaceId}/hr/requests${q}`,
-      );
+      return request<{ requests: HrRequest[] }>(`/api/workspaces/${workspaceId}/hr/requests${q}`);
     },
     createRequest(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ request: HrRequest }>(
-        `/api/workspaces/${workspaceId}/hr/requests`,
-        { method: "POST", body },
-      );
+      return request<{ request: HrRequest }>(`/api/workspaces/${workspaceId}/hr/requests`, {
+        method: "POST",
+        body,
+      });
     },
     reviewRequest(workspaceId: string, requestId: string, body: Record<string, unknown>) {
       return request<{ request: HrRequest }>(
@@ -2857,21 +2252,19 @@ export const api = {
       );
     },
     listTasks(workspaceId: string) {
-      return request<{ tasks: HrTask[] }>(
-        `/api/workspaces/${workspaceId}/hr/tasks`,
-      );
+      return request<{ tasks: HrTask[] }>(`/api/workspaces/${workspaceId}/hr/tasks`);
     },
     createTask(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ task: HrTask }>(
-        `/api/workspaces/${workspaceId}/hr/tasks`,
-        { method: "POST", body },
-      );
+      return request<{ task: HrTask }>(`/api/workspaces/${workspaceId}/hr/tasks`, {
+        method: "POST",
+        body,
+      });
     },
     updateTask(workspaceId: string, taskId: string, body: Record<string, unknown>) {
-      return request<{ task: HrTask }>(
-        `/api/workspaces/${workspaceId}/hr/tasks/${taskId}`,
-        { method: "PATCH", body },
-      );
+      return request<{ task: HrTask }>(`/api/workspaces/${workspaceId}/hr/tasks/${taskId}`, {
+        method: "PATCH",
+        body,
+      });
     },
     listAnnouncements(workspaceId: string) {
       return request<{ announcements: HrAnnouncement[] }>(
@@ -2885,15 +2278,18 @@ export const api = {
       );
     },
     listMeetings(workspaceId: string) {
-      return request<{ meetings: HrMeeting[] }>(
-        `/api/workspaces/${workspaceId}/hr/meetings`,
+      return request<{ meetings: HrMeeting[] }>(`/api/workspaces/${workspaceId}/hr/meetings`);
+    },
+    getMeeting(workspaceId: string, meetingId: string) {
+      return request<{ meeting: HrMeeting }>(
+        `/api/workspaces/${workspaceId}/hr/meetings/${meetingId}`,
       );
     },
     createMeeting(workspaceId: string, body: Record<string, unknown>) {
-      return request<{ meeting: HrMeeting }>(
-        `/api/workspaces/${workspaceId}/hr/meetings`,
-        { method: "POST", body },
-      );
+      return request<{ meeting: HrMeeting }>(`/api/workspaces/${workspaceId}/hr/meetings`, {
+        method: "POST",
+        body,
+      });
     },
     listDepartments(workspaceId: string) {
       return request<{ departments: HrDepartment[] }>(
@@ -2911,11 +2307,16 @@ export const api = {
         `/api/workspaces/${workspaceId}/hr/notifications`,
       );
     },
-    markNotificationsRead(workspaceId: string, ids?: string[]) {
-      return request<{ ok: boolean }>(
-        `/api/workspaces/${workspaceId}/hr/notifications/read`,
-        { method: "POST", body: { ids } },
+    getNotificationDetail(workspaceId: string, notificationId: string) {
+      return request<{ notification: HrNotification; detail: HrNotificationDetail }>(
+        `/api/workspaces/${workspaceId}/hr/notifications/${notificationId}`,
       );
+    },
+    markNotificationsRead(workspaceId: string, ids?: string[]) {
+      return request<{ ok: boolean }>(`/api/workspaces/${workspaceId}/hr/notifications/read`, {
+        method: "POST",
+        body: { ids },
+      });
     },
   },
 };
@@ -3156,6 +2557,7 @@ export interface StartupProject {
   description?: string;
   category?: string;
   productType?: string;
+  projectType?: string;
   status?: string;
   priority?: string;
   roadmapStage?: string;
@@ -3165,13 +2567,39 @@ export interface StartupProject {
   actualCost?: number;
   startDate?: string;
   releaseDate?: string;
+  deadline?: string;
   archived?: boolean;
+  teamId?: string;
+  clientUserId?: string;
+  clientName?: string;
+  tags?: string[];
   assignedProductManager?: string;
   assignedDevelopers?: string[];
   productManager?: { id: string; name: string; email: string };
   milestones?: StartupProjectMilestone[];
   repositoryLinks?: StartupProjectLink[];
   deploymentLinks?: StartupProjectLink[];
+}
+
+export interface StartupTeam {
+  id: string;
+  name: string;
+  description?: string;
+  memberIds?: string[];
+  projectIds?: string[];
+  members?: Array<{ id: string; name: string; email: string }>;
+}
+
+export interface StartupProjectReport {
+  generatedAt: string;
+  project: StartupProject;
+  team: StartupTeam | null;
+  tasks: { total: number; done: number; items: StartupTask[] };
+  sprints: { total: number; completed: number; items: StartupSprint[] };
+  roadmap: { total: number; avgProgress: number; items: StartupRoadmapItem[] };
+  kpis: StartupKpi[];
+  bugs: { total: number; open: number; items: StartupBug[] };
+  activity: StartupActivityItem[];
 }
 
 export interface StartupSprint {
@@ -3183,7 +2611,30 @@ export interface StartupSprint {
   sprintGoal?: string;
   sprintStatus?: string;
   velocity?: number;
+  createdBy?: string;
+  createdByName?: string;
+  projectTitle?: string;
   burndownData?: Array<{ date: string; remainingPoints: number; completedPoints: number }>;
+}
+
+export interface StartupNotification {
+  id: string;
+  type: string;
+  title: string;
+  body?: string;
+  linkKind?: string;
+  linkId?: string;
+  linkProjectId?: string;
+  readAt?: string | null;
+  createdAt?: string;
+}
+
+export interface StartupTaskComment {
+  id?: string;
+  body: string;
+  createdAt?: string;
+  authorId?: string;
+  author?: { id: string; name: string; email?: string } | null;
 }
 
 export interface StartupTask {
@@ -3200,6 +2651,7 @@ export interface StartupTask {
   dueDate?: string;
   assignedTo?: string;
   assignee?: { id: string; name: string; email: string } | null;
+  comments?: StartupTaskComment[];
 }
 
 export interface StartupBug {
@@ -3233,6 +2685,67 @@ export interface StartupRoadmapItem {
   approvedByFounder?: boolean;
 }
 
+export type RoadmapItemStatus = "not_started" | "in_progress" | "completed";
+export type RoadmapPhaseStatus = RoadmapItemStatus;
+export type RoadmapItemType = "milestone" | "task" | "feature";
+
+export interface RoadmapComment {
+  id: string;
+  userId: string;
+  userName?: string;
+  message: string;
+  createdAt?: string;
+}
+
+export interface RoadmapActivityEntry {
+  id?: string;
+  action: string;
+  userId: string;
+  timestamp: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
+export interface RoadmapItem {
+  id: string;
+  title: string;
+  description?: string;
+  type: RoadmapItemType;
+  status: RoadmapItemStatus;
+  assignedTo?: string | null;
+  assignedToName?: string | null;
+  createdBy?: string;
+  createdByName?: string | null;
+  dueDate?: string | null;
+  startupTaskId?: string | null;
+  startupTaskStatus?: string;
+  startupTaskPriority?: string;
+  startupTaskType?: string;
+  comments?: RoadmapComment[];
+  activityLog?: RoadmapActivityEntry[];
+}
+
+export interface RoadmapPhase {
+  id: string;
+  name: string;
+  order: number;
+  startDate?: string | null;
+  endDate?: string | null;
+  status: RoadmapPhaseStatus;
+  items: RoadmapItem[];
+}
+
+export interface WorkspaceRoadmap {
+  id: string;
+  workspaceId?: string;
+  projectId?: string | null;
+  title: string;
+  description?: string;
+  phases: RoadmapPhase[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface StartupKpi {
   id: string;
   projectId?: string;
@@ -3262,6 +2775,10 @@ export interface StartupMeetingParticipant {
 export interface StartupMeeting {
   id: string;
   title: string;
+  projectId?: string;
+  teamId?: string;
+  meetingType?: "online" | "physical";
+  meetingLink?: string;
   scheduledAt?: string;
   endsAt?: string | null;
   durationMinutes?: number;
@@ -3283,15 +2800,6 @@ export interface StartupDocument {
   fileUrl?: string;
   projectId?: string;
   investorVisible?: boolean;
-  createdAt?: string;
-}
-
-export interface StartupNotification {
-  id: string;
-  type: string;
-  title: string;
-  body?: string;
-  readAt?: string | null;
   createdAt?: string;
 }
 
@@ -3371,10 +2879,13 @@ export interface HrPayroll {
   totalAmount?: number;
   lines?: Array<{
     id?: string;
+    employeeId?: string;
     employeeName?: string;
     baseSalary?: number;
     bonus?: number;
     deductions?: number;
+    overtime?: number;
+    taxes?: number;
     netPay?: number;
     status?: string;
   }>;
@@ -3384,8 +2895,11 @@ export interface HrDocument {
   id: string;
   title: string;
   docType?: string;
+  destinationType?: "employee" | "employees" | "department" | "company";
   fileUrl?: string;
+  content?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface HrRecruitment {
@@ -3393,6 +2907,8 @@ export interface HrRecruitment {
   title: string;
   status?: string;
   location?: string;
+  description?: string;
+  publicApplicationUrl?: string;
 }
 
 export interface HrCandidate {
@@ -3400,6 +2916,12 @@ export interface HrCandidate {
   fullName: string;
   stage: string;
   email?: string;
+  phone?: string;
+  recruitmentId?: string;
+  resumeUrl?: string;
+  coverLetter?: string;
+  notes?: string;
+  interviewAt?: string;
 }
 
 export interface HrRequest {
@@ -3449,6 +2971,12 @@ export interface HrMeeting {
   scheduledAt: string;
   description?: string;
   location?: string;
+  meetingType?: "online" | "physical";
+  meetingLink?: string;
+  meetingProvider?: "zoom" | "fallback";
+  zoomMeetingId?: string;
+  meetingPassword?: string;
+  status?: "scheduled" | "completed" | "cancelled";
   attendeeUserIds?: string[];
   attendeeNames?: string[];
   durationMinutes?: number;
@@ -3465,8 +2993,28 @@ export interface HrNotification {
   type: string;
   title: string;
   body?: string;
+  linkKind?: string;
+  linkId?: string;
   readAt?: string | null;
   createdAt?: string;
+}
+
+export interface HrNotificationDetailField {
+  label: string;
+  value: string;
+}
+
+export interface HrNotificationDetailAction {
+  label: string;
+  href: string;
+  external?: boolean;
+}
+
+export interface HrNotificationDetail {
+  kind: string;
+  fields: HrNotificationDetailField[];
+  actions?: HrNotificationDetailAction[];
+  body?: string;
 }
 
 export interface HrAnalytics {
@@ -3525,6 +3073,7 @@ export interface StartupHub {
     presence?: StartupPresenceEntry;
   }>;
   presence: StartupPresenceEntry[];
+  teams?: StartupTeam[];
   tasksDue: StartupTask[];
   roadmap: StartupRoadmapItem[];
   dailyLogs: StartupDailyLog[];
@@ -3539,1373 +3088,6 @@ export interface StartupHub {
     openBugCount: number;
     criticalBugs: number;
   };
-}
-
-/* -------------------- design foundation types -------------------- */
-
-export interface DesignFoundationProject {
-  id: string;
-  name: string;
-  title?: string;
-  projectCode?: string;
-  slug?: string;
-  description?: string;
-  category?: string;
-  status?: string;
-  priority?: string;
-  budget?: number;
-  startDate?: string;
-  dueDate?: string;
-  deadline?: string;
-  estimatedHours?: number;
-  completionPercentage?: number;
-  progress?: number;
-  tags?: string[];
-  clientId?: string;
-  projectManagerId?: string;
-  marketingManagerId?: string;
-  designerIds?: string[];
-  graphicDesignerIds?: string[];
-  visibility?: string;
-  archived?: boolean;
-  archivedAt?: string;
-  updatedAt?: string;
-  createdAt?: string;
-}
-
-export interface DesignFoundationTask {
-  id: string;
-  projectId: string;
-  title: string;
-  description?: string;
-  status?: string;
-  priority?: string;
-  assignedTo?: string;
-  assigneeIds?: string[];
-  roleType?: string;
-  labels?: string[];
-  startDate?: string;
-  dueDate?: string;
-  estimatedHours?: number;
-  trackedHours?: number;
-  approvalStatus?: string;
-  revisionCount?: number;
-  completedAt?: string;
-  updatedAt?: string;
-  createdAt?: string;
-}
-
-export interface DesignFoundationComment {
-  id: string;
-  projectId?: string;
-  taskId?: string;
-  fileId?: string;
-  authorId: string;
-  content: string;
-  mentions?: string[];
-  edited?: boolean;
-  editedAt?: string;
-  createdAt?: string;
-}
-
-export interface DesignFoundationApproval {
-  id: string;
-  projectId?: string;
-  taskId?: string;
-  entityType?: string;
-  entityId?: string;
-  title: string;
-  status: string;
-  approvalType?: string;
-  reviewComment?: string;
-  requestedBy?: string;
-  reviewerId?: string;
-  reviewedAt?: string;
-  revisionRequested?: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface DesignFoundationFile {
-  id: string;
-  projectId: string;
-  fileName: string;
-  fileUrl: string;
-  mimeType?: string;
-  size?: number;
-  folder?: string;
-  version?: number;
-  approvalStatus?: string;
-  downloadable?: boolean;
-  createdAt?: string;
-}
-
-export interface DesignFoundationDailyWorkflow {
-  id: string;
-  userId: string;
-  projectId?: string;
-  date: string;
-  completedTasks?: string[];
-  inProgressTasks?: string[];
-  blockers?: string[];
-  workedHours?: number;
-  progressPercentage?: number;
-  notes?: string;
-}
-
-export interface DesignFoundationNotification {
-  id: string;
-  type: string;
-  title: string;
-  message?: string;
-  body?: string;
-  read?: boolean;
-  relatedEntity?: { entityType?: string; entityId?: string; projectId?: string };
-  createdAt?: string;
-}
-
-export interface DesignFoundationActivityLog {
-  id: string;
-  actorId: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  projectId?: string;
-  createdAt?: string;
-}
-
-export interface DesignFoundationProjectAnalytics {
-  projectId: string;
-  completionPercentage: number;
-  totalTasks: number;
-  tasksByStatus: Record<string, number>;
-  doneTasks: number;
-  openTasks: number;
-  trackedHours: number;
-  fileCount: number;
-  pendingApprovals: number;
-  budget: number;
-  estimatedHours: number;
-}
-
-export interface DesignFoundationWorkspaceAnalytics {
-  projectCount: number;
-  activeProjects: number;
-  totalTasks: number;
-  tasksByStatus: Record<string, number>;
-  pendingApprovals: number;
-  fileCount: number;
-  recentWorkflowDays: number;
-  workedHoursLast14: number;
-}
-
-export interface DesignFoundationProjectDetail {
-  project: DesignFoundationProject;
-  tasks: DesignFoundationTask[];
-  files: DesignFoundationFile[];
-  approvals: DesignFoundationApproval[];
-  campaigns: unknown[];
-  activity: DesignFoundationActivityLog[];
-}
-
-/* -------------------- design agency types -------------------- */
-
-export interface DesignProject {
-  id: string;
-  name: string;
-  projectCode?: string;
-  description?: string;
-  projectType?: string;
-  priority?: string;
-  clientName?: string;
-  clientId?: string;
-  status?: string;
-  startDate?: string;
-  dueDate?: string;
-  estimatedDelivery?: string;
-  campaignLaunchDate?: string;
-  budget?: number;
-  estimatedBudget?: number;
-  approvedBudget?: number;
-  currency?: string;
-  billingType?: string;
-  progress?: number;
-  color?: string;
-  projectManagerId?: string;
-  marketingManagerId?: string;
-  socialMediaManagerId?: string;
-  graphicDesignerIds?: string[];
-  memberIds?: string[];
-  tags?: string[];
-  objectives?: string;
-  milestones?: Array<{ title: string; dueDate?: string; completed?: boolean; order?: number }>;
-  archived?: boolean;
-  updatedAt?: string;
-  createdAt?: string;
-}
-
-export interface DesignPmProjectListItem extends DesignProject {
-  stats?: {
-    taskTotal: number;
-    taskDone: number;
-    pendingApprovals: number;
-    lastActivityAt?: string;
-    lastActivityTitle?: string;
-  };
-  team?: {
-    projectManagerName?: string;
-    marketingManagerName?: string;
-    socialMediaManagerName?: string;
-    designerNames?: string[];
-  };
-}
-
-export interface DesignPmProjectReview {
-  project: DesignProject;
-  client: DesignClient | null;
-  members: Array<{
-    userId: string;
-    name: string;
-    email: string;
-    workspaceRole: string;
-    persona: string;
-  }>;
-  taskCount: number;
-  tasks: DesignTask[];
-  tasksByRole: Record<string, { label: string; leadName: string; tasks: DesignTask[] }>;
-  comments: DesignPmComment[];
-  activities: Array<{
-    id: string;
-    type: string;
-    title: string;
-    body?: string;
-    actorName?: string;
-    createdAt?: string;
-  }>;
-  deliverables: DesignDeliverable[];
-  assets: Array<{ id: string; name?: string; url?: string; kind?: string }>;
-  approvals: DesignApprovalItem[];
-  approvalSummary: { pending: number; approved: number; rejected: number; revisions: number };
-  lists: Array<{ id: string; name: string; statusGroup?: string }>;
-  team: {
-    projectManagerName?: string;
-    marketingManagerName?: string;
-    socialMediaManagerName?: string;
-    designerNames?: string[];
-  };
-  teamWorking?: DesignPmTeamMember[];
-  discussion?: DesignPmProjectDiscussion | null;
-  files?: DesignPmProjectFile[];
-  approvalCounts?: Record<string, number>;
-}
-
-export interface DesignPmTeamMember {
-  userId: string;
-  name: string;
-  email?: string;
-  role: string;
-  persona?: string;
-  online: boolean;
-  activeTaskTitle?: string | null;
-  activeTaskId?: string | null;
-  lastActivityAt?: string | null;
-  lastActivityTitle?: string | null;
-  progressPercent: number;
-  openTasks: number;
-}
-
-export interface DesignPmDiscussionMessage {
-  id: string;
-  content: string;
-  senderId: string;
-  senderName?: string;
-  senderEmail?: string;
-  parentMessageId?: string;
-  mentionedUserIds?: string[];
-  pinned?: boolean;
-  attachments?: Array<{ name: string; url: string; mimeType?: string }>;
-  createdAt?: string;
-}
-
-export interface DesignPmProjectDiscussion {
-  conversation: { id: string; name?: string };
-  messages: DesignPmDiscussionMessage[];
-}
-
-export interface DesignPmProjectFile {
-  id: string;
-  kind: "upload" | "deliverable";
-  title: string;
-  fileName: string;
-  fileUrl: string;
-  mimeType?: string;
-  fileSize?: number;
-  category?: string;
-  status?: string;
-  approvalStatus?: string;
-  uploadedBy?: string | null;
-  uploadedByName?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  versions?: Array<{ version: number; fileUrl: string; fileName?: string }>;
-  currentVersion?: number;
-  taskId?: string | null;
-  commentCount?: number;
-}
-
-export interface DesignClient {
-  id: string;
-  companyName: string;
-  logo?: string;
-  industry?: string;
-  website?: string;
-  emails?: string[];
-  phones?: string[];
-  billingAddress?: string;
-  country?: string;
-  timezone?: string;
-  notes?: string;
-  status?: string;
-  projectCount?: number;
-  primaryContactName?: string;
-}
-
-export interface DesignDeliverable {
-  id: string;
-  projectId: string;
-  title: string;
-  description?: string;
-  kind?: string;
-  fileUrl?: string;
-  folder?: string;
-  approvalStatus?: string;
-  dueDate?: string;
-}
-
-export interface DesignPmComment {
-  id: string;
-  body: string;
-  projectId?: string;
-  taskId?: string;
-  authorId?: string;
-  status?: string;
-  context?: string;
-  createdAt?: string;
-}
-
-export interface DesignPmHub {
-  persona?: string;
-  stats: {
-    activeProjects: number;
-    completedProjects: number;
-    delayedProjects: number;
-    totalTasks: number;
-    completedTasks: number;
-    overdueTasks: number;
-    blockedTasks: number;
-    pendingApprovals: number;
-    clientCount: number;
-    campaignCount: number;
-    scheduledPosts: number;
-    teamSize: number;
-    budgetTotal: number;
-    budgetEstimated: number;
-  };
-  projects: DesignProject[];
-  tasks: DesignTask[];
-  campaigns: DesignCampaign[];
-  posts: DesignContentPost[];
-  events: DesignCalendarEvent[];
-  revisions: DesignRevision[];
-  deliverables: DesignDeliverable[];
-  clients: DesignClient[];
-  activities: Array<{ id: string; type: string; title: string; body?: string; createdAt?: string }>;
-  notifications: Array<{
-    id: string;
-    type: string;
-    title: string;
-    body?: string;
-    readAt?: string | null;
-  }>;
-  members: Array<{
-    userId: string;
-    name: string;
-    email: string;
-    workspaceRole: string;
-    persona?: string;
-  }>;
-  workload: Array<{ userId: string; name: string; open: number; overdue: number }>;
-  charts: {
-    taskVelocity: Array<{ label: string; value: number }>;
-    projectStatus: Array<{ label: string; value: number }>;
-    workload: Array<{ label: string; value: number }>;
-  };
-}
-
-export interface DesignPmCalendarReview {
-  events: DesignCalendarEvent[];
-  posts: DesignContentPost[];
-  campaigns: DesignCampaign[];
-  projects: DesignProject[];
-  comments: DesignPmComment[];
-}
-
-export interface DesignPmWorkflow {
-  activities: Array<{ id: string; type: string; title: string; createdAt?: string }>;
-  overdueTasks: DesignTask[];
-  blockedTasks: DesignTask[];
-  recentComments: DesignPmComment[];
-  projects: DesignProject[];
-}
-
-export interface DesignPmAnalytics {
-  stats: DesignPmHub["stats"];
-  charts: DesignPmHub["charts"] & {
-    completionRate?: Array<{ label: string; value: number }>;
-    revisionsByStatus?: Array<{ label: string; value: number }>;
-  };
-  metrics: {
-    taskCompletionRate: number;
-    approvalTurnaroundPct: number;
-    avgTasksPerProject: number;
-  };
-}
-
-export interface DesignPmClientDetail {
-  client: DesignClient;
-  projects: DesignProject[];
-  activities: Array<{
-    id: string;
-    type: string;
-    title: string;
-    body?: string;
-    actorName?: string;
-    createdAt?: string;
-  }>;
-  approvals: DesignApproval[];
-  deliverables: DesignDeliverable[];
-}
-
-export interface DesignPmProjectCalendar {
-  project: DesignProject & {
-    milestones?: Array<{ title: string; dueDate?: string; completed?: boolean; order?: number }>;
-  };
-  projectDueDate?: string;
-  items: Array<{
-    id: string;
-    kind: string;
-    title: string;
-    startAt?: string;
-    endAt?: string;
-    status?: string;
-    priority?: string;
-    completed?: boolean;
-  }>;
-}
-
-export interface DesignWorkflowEntry {
-  id: string;
-  userId: string;
-  userName?: string;
-  userPersona?: string;
-  projectId?: string;
-  projectName?: string;
-  taskId?: string;
-  taskTitle?: string;
-  workDate: string;
-  entryType?: string;
-  title: string;
-  description?: string;
-  progress: number;
-  status: string;
-  blockers?: string;
-  workedHours?: number;
-  attachments?: Array<{ name?: string; url?: string; mimeType?: string }>;
-  notes?: string;
-  visibility?: string;
-  pmReviewStatus?: string;
-  pmReviewNote?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface DesignWorkflowComment {
-  id: string;
-  entryId: string;
-  authorId?: string;
-  body: string;
-  parentId?: string;
-  createdAt?: string;
-}
-
-export interface DesignWorkflowCalendarDay {
-  date: string;
-  entries: DesignWorkflowEntry[];
-  activeUsers: number;
-  completedCount: number;
-  blockedCount: number;
-  totalHours: number;
-}
-
-export interface DesignWorkflowCalendar {
-  mode: string;
-  from: string;
-  to: string;
-  persona?: string;
-  days: DesignWorkflowCalendarDay[];
-  entries: DesignWorkflowEntry[];
-  members: Array<{
-    userId: string;
-    name: string;
-    email: string;
-    workspaceRole: string;
-    persona?: string;
-  }>;
-  projects: DesignProject[];
-  tasks: DesignTask[];
-  comments: DesignWorkflowComment[];
-  summary: {
-    totalEntries: number;
-    activeUsers: number;
-    inactiveUsers: number;
-    overdueTasks: number;
-    blockedTasks: number;
-    inactiveMembers: Array<{ userId: string; name: string }>;
-  };
-}
-
-export interface DesignWorkflowTeam {
-  days: DesignWorkflowCalendarDay[];
-  entries: DesignWorkflowEntry[];
-  summary: DesignWorkflowCalendar["summary"];
-  members: DesignWorkflowCalendar["members"];
-}
-
-export interface DesignApprovalItem {
-  id: string;
-  projectId?: string;
-  projectName?: string;
-  taskId?: string;
-  subjectType: string;
-  subjectId?: string;
-  title: string;
-  description?: string;
-  status: string;
-  revisionNumber?: number;
-  createdBy: string;
-  creatorName?: string;
-  creatorPersona?: string;
-  reviewerId?: string;
-  reviewerName?: string;
-  files?: Array<{ name?: string; url?: string; mimeType?: string; version?: number }>;
-  rejectionReason?: string;
-  revisionInstructions?: string;
-  revisionDueDate?: string;
-  clientVisible?: boolean;
-  clientStatus?: string;
-  clientFeedback?: string;
-  dueDate?: string;
-  reviewedAt?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  approvalHistory?: Array<{
-    action: string;
-    at?: string;
-    note?: string;
-    fromStatus?: string;
-    toStatus?: string;
-  }>;
-}
-
-export interface DesignApprovalCommentItem {
-  id: string;
-  approvalId: string;
-  authorId?: string;
-  authorName?: string;
-  body: string;
-  parentId?: string;
-  visibility?: string;
-  createdAt?: string;
-}
-
-export interface DesignApprovalListResponse {
-  approvals: DesignApprovalItem[];
-  counts: {
-    pending: number;
-    revisions: number;
-    approved: number;
-    rejected: number;
-    clientReview: number;
-    total: number;
-  };
-  members: Array<{ userId: string; name: string; persona?: string }>;
-  projects: DesignProject[];
-  persona?: string;
-}
-
-export interface DesignApprovalDetailResponse {
-  approval: DesignApprovalItem;
-  subject: Record<string, unknown> | null;
-  comments: DesignApprovalCommentItem[];
-  activities: Array<{ id: string; type: string; title: string; body?: string; createdAt?: string }>;
-  versions: Array<{ id: string; version: number; fileUrl?: string; title?: string }>;
-  task: DesignTask | null;
-}
-
-export interface DesignApprovalAnalytics {
-  stats: {
-    pending: number;
-    approved: number;
-    rejected: number;
-    revisionsRequested: number;
-    avgTurnaroundHours: number;
-    revisionRate: number;
-    clientApprovalRate: number;
-    avgRevisionCycles: number;
-  };
-  charts: {
-    approvalTrends: Array<{ label: string; submitted: number; approved: number }>;
-    revisionsOverTime: Array<{ label: string; value: number }>;
-    reviewerWorkload: Array<{ label: string; value: number }>;
-  };
-}
-
-export interface DesignWorkflowAnalytics {
-  stats: {
-    activeUsers: number;
-    teamSize: number;
-    dailyReports: number;
-    completionRate: number;
-    taskCompletionRate: number;
-    overdueTasks: number;
-    totalHoursWorked: number;
-  };
-  charts: {
-    hoursByUser: Array<{ label: string; value: number }>;
-    entriesByDay: Array<{ label: string; value: number }>;
-  };
-}
-
-export interface DesignTask {
-  id: string;
-  projectId: string;
-  listId?: string;
-  title: string;
-  status: string;
-  taskType?: string;
-  priority?: string;
-  dueDate?: string;
-}
-
-export interface DesignList {
-  id: string;
-  name: string;
-  statusGroup: string;
-  order: number;
-}
-
-export interface DesignBoard {
-  project: DesignProject;
-  lists: DesignList[];
-  tasksByList: Record<string, DesignTask[]>;
-}
-
-export interface DesignCampaign {
-  id: string;
-  name: string;
-  description?: string;
-  campaignType?: string;
-  objectives?: string;
-  targetAudience?: string;
-  strategyNotes?: string;
-  launchDate?: string;
-  deadline?: string;
-  estimatedRoi?: number;
-  status?: string;
-  platforms?: string[];
-  startDate?: string;
-  endDate?: string;
-  goal?: string;
-  /** Total strategic budget (Marketing Manager). */
-  budget?: number;
-  totalBudget?: number;
-  /** Allocated to Social Media operations. */
-  socialMediaAllocated?: number;
-  socialMediaSpent?: number;
-  socialMediaReserved?: number;
-  socialMediaRemaining?: number;
-  socialMediaAvailable?: number;
-  spent?: number;
-  roi?: number;
-  kpi?: string;
-  targetReach?: number;
-  postsPlanned?: number;
-  postsPublished?: number;
-}
-
-export interface PlatformBudgetAllocation {
-  id: string;
-  campaignId: string;
-  platformKey: string;
-  label: string;
-  allocatedAmount: number;
-  spentAmount?: number;
-  estimatedPerformance?: string;
-  status?: string;
-}
-
-export interface ContentPromotion {
-  id: string;
-  postId: string;
-  campaignId?: string;
-  allocatedBudget?: number;
-  adSpend?: number;
-  promotionCost?: number;
-  collaborationCost?: number;
-  roiEstimate?: number;
-  breakdown?: Array<{ category: string; amount: number }>;
-}
-
-export interface SpendingRecord {
-  id: string;
-  campaignId: string;
-  amount: number;
-  category?: string;
-  status?: string;
-  description?: string;
-}
-
-export interface BudgetRequest {
-  id: string;
-  campaignId: string;
-  requestedBy: string;
-  requestedAmount: number;
-  approvedAmount?: number;
-  reason: string;
-  urgency?: string;
-  expectedOutcome?: string;
-  status: string;
-  reviewNote?: string;
-}
-
-export interface BudgetOverview {
-  summary: {
-    totalAllocated: number;
-    totalSpent: number;
-    totalRemaining: number;
-    pendingExpenses: number;
-    approvedSpending: number;
-    openRequests: number;
-  };
-  campaigns: DesignCampaign[];
-  platformAllocations: PlatformBudgetAllocation[];
-  promotions: ContentPromotion[];
-  spendingRecords: SpendingRecord[];
-  budgetRequests: BudgetRequest[];
-  spendingByPlatform: Array<{ platform: string; amount: number }>;
-  platformKeys: Array<{ key: string; label: string }>;
-}
-
-export type ContentWorkflowStatus =
-  | "draft"
-  | "waiting_for_design"
-  | "in_review"
-  | "approved"
-  | "scheduled"
-  | "published"
-  | "cancelled";
-
-export interface DesignContentPost {
-  id: string;
-  title: string;
-  caption?: string;
-  platform?: string;
-  contentType?: string;
-  scheduledAt: string;
-  status?: string;
-  workflowStatus?: ContentWorkflowStatus;
-  approvalStatus?: string;
-  priority?: string;
-  hashtags?: string[];
-  engagement?: number;
-  impressions?: number;
-  reach?: number;
-  campaignId?: string;
-  assignedDesignerId?: string;
-  adBudget?: number;
-  attachments?: Array<{ name?: string; url?: string; mimeType?: string }>;
-  notes?: string;
-}
-
-export interface DesignCreativeRequest {
-  id: string;
-  title: string;
-  description?: string;
-  dimensions?: string;
-  platform?: string;
-  deadline?: string;
-  priority?: string;
-  status?: string;
-  assignedDesignerId?: string;
-  designTaskId?: string;
-  campaignId?: string;
-  postId?: string;
-  references?: string[];
-  attachments?: Array<{ name?: string; url?: string; mimeType?: string }>;
-}
-
-export interface DesignSmNotification {
-  id: string;
-  type: string;
-  title: string;
-  body?: string;
-  linkKind?: string;
-  linkId?: string;
-  createdAt?: string;
-  readAt?: string | null;
-}
-
-export interface MarketingDepartmentBudget {
-  id: string;
-  campaignId: string;
-  departmentKey: string;
-  label: string;
-  allocatedAmount: number;
-  spentAmount?: number;
-  spentTracking?: "synced" | "manual";
-  remaining?: number;
-  status?: string;
-  notes?: string;
-}
-
-export interface MarketingStrategy {
-  id: string;
-  campaignId: string;
-  communicationStrategy?: string;
-  audienceTargeting?: string;
-  launchStrategy?: string;
-  contentDirection?: string;
-  promotionStrategy?: string;
-  phases?: Array<{ name: string; startDate?: string; endDate?: string; goals?: string }>;
-  milestones?: Array<{ title: string; dueDate?: string; status?: string }>;
-}
-
-export interface MarketingReport {
-  id: string;
-  title: string;
-  kind: string;
-  source?: "manual" | "auto";
-  campaignId?: string;
-  fileName?: string;
-  fileUrl?: string;
-  description?: string;
-  sections?: Record<string, unknown>;
-  dateFrom?: string;
-  dateTo?: string;
-  createdAt?: string;
-}
-
-export interface MarketingPlan {
-  id: string;
-  title: string;
-  status: string;
-  campaignObjective?: string;
-  targetAudience?: string;
-  marketPositioning?: string;
-  brandingDirection?: string;
-  communicationStrategy?: string;
-  platformsStrategy?: string;
-  advertisingStrategy?: string;
-  contentStrategy?: string;
-  launchPhases?: Array<{
-    name: string;
-    startDate?: string;
-    endDate?: string;
-    goals?: string;
-    status?: string;
-  }>;
-  budgetPlanning?: string;
-  plannedBudget?: number;
-  kpiGoals?: string;
-  deadline?: string;
-  notes?: string;
-  linkedCampaignIds?: string[];
-  assignedDepartments?: string[];
-  milestones?: Array<{ title: string; dueDate?: string; status?: string }>;
-}
-
-export interface DepartmentFinancialRow {
-  departmentKey: string;
-  label: string;
-  allocated: number;
-  spent: number;
-  remaining: number;
-  status: "healthy" | "near_limit" | "over_budget";
-  utilizationPct?: number;
-  spentTracking?: "synced" | "manual";
-}
-
-export interface MarketingFinancialOverview {
-  summary: {
-    totalBudget: number;
-    totalAllocated: number;
-    totalSpent: number;
-    totalRemaining: number;
-    unallocated: number;
-    usedBudgetPct: number;
-    avgRoi: number;
-  };
-  campaigns: Array<{
-    campaignId: string;
-    campaignName: string;
-    status?: string;
-    totalBudget: number;
-    totalAllocated: number;
-    totalSpent: number;
-    totalRemaining: number;
-    roi: number;
-    departments: DepartmentFinancialRow[];
-  }>;
-  departmentTable: DepartmentFinancialRow[];
-  departmentSpendingChart: Array<{ label: string; value: number; secondary?: number }>;
-}
-
-export interface MarketingInsight {
-  id: string;
-  type: string;
-  severity: "high" | "medium" | "low" | "info";
-  title: string;
-  message: string;
-  action?: string;
-}
-
-export interface MarketingApproval {
-  id: string;
-  title: string;
-  description?: string;
-  subjectType: string;
-  status: string;
-  campaignId?: string;
-  reviewNote?: string;
-}
-
-export interface MarketingResource {
-  id: string;
-  name: string;
-  kind: string;
-  description?: string;
-  campaignId?: string;
-  fileUrl?: string;
-}
-
-export interface MarketingHub {
-  role: string;
-  meta?: {
-    dataSource: string;
-    syncedAt?: string;
-    spendingRecordCount?: number;
-    description?: string;
-  };
-  stats: {
-    activeCampaigns: number;
-    totalCampaigns: number;
-    totalBudget: number;
-    totalAllocated: number;
-    totalSpent?: number;
-    totalRemaining?: number;
-    allocationPct?: number;
-    budgetUsedPct: number;
-    pendingApprovals: number;
-    upcomingLaunches: number;
-    unreadNotifications: number;
-    openBudgetRequests: number;
-    avgRoi: number;
-    reportsCount: number;
-  };
-  campaigns: DesignCampaign[];
-  departmentBudgets: MarketingDepartmentBudget[];
-  financial?: MarketingFinancialOverview;
-  insights?: MarketingInsight[];
-  plans?: MarketingPlan[];
-  strategies: MarketingStrategy[];
-  reports: MarketingReport[];
-  approvals: MarketingApproval[];
-  resources: MarketingResource[];
-  events: DesignCalendarEvent[];
-  creativeRequests: DesignCreativeRequest[];
-  assets: DesignAsset[];
-  revisions: DesignRevision[];
-  posts: DesignContentPost[];
-  budget: BudgetOverview;
-  team: Array<{ userId: string; name: string; email: string; role: string }>;
-  notifications: DesignSmNotification[];
-  widgets: {
-    launches: DesignCalendarEvent[];
-    upcomingDeadlines: DesignCampaign[];
-    pendingApprovals: MarketingApproval[];
-    teamActivity: Array<{ userId: string; name: string; email: string; role: string }>;
-    budgetSummary: BudgetOverview["summary"];
-    financialSummary?: MarketingFinancialOverview["summary"];
-    departmentTable?: DepartmentFinancialRow[];
-  };
-  chartData: Array<{ label: string; value: number; secondary?: number }>;
-  roiChartData?: Array<{ label: string; value: number }>;
-  budgetChartData?: Array<{ label: string; value: number; secondary?: number }>;
-  departmentKeys: Array<{ key: string; label: string }>;
-  campaignTypeLabels: Record<string, string>;
-  projects?: Array<{
-    id: string;
-    name: string;
-    projectCode?: string;
-    clientName?: string;
-    status?: string;
-    dueDate?: string;
-  }>;
-}
-
-export interface MarketingContentCalendar {
-  range: { from: string; to: string };
-  items: Array<{
-    kind: string;
-    id: string;
-    title: string;
-    platform?: string;
-    contentType?: string;
-    scheduledAt?: string;
-    startAt: string;
-    endAt?: string;
-    workflowStatus?: string;
-    approvalStatus?: string;
-    status?: string;
-    campaignId?: string;
-    campaignName?: string;
-    projectId?: string;
-    caption?: string;
-    description?: string;
-    comments?: unknown[];
-  }>;
-  counts: { posts: number; events: number };
-}
-
-export interface SocialMediaHub {
-  stats: {
-    todayScheduled: number;
-    upcomingWeek: number;
-    delayed: number;
-    pendingApprovals: number;
-    activeCampaigns: number;
-    openCreativeRequests: number;
-    unreadNotifications: number;
-    adBudgetTotal: number;
-    adSpent: number;
-    socialMediaAllocated?: number;
-    socialMediaRemaining?: number;
-    totalEngagement: number;
-  };
-  posts: DesignContentPost[];
-  campaigns: DesignCampaign[];
-  budget?: BudgetOverview;
-  creativeRequests: DesignCreativeRequest[];
-  assets: DesignAsset[];
-  notifications: DesignSmNotification[];
-  designers: Array<{ userId: string; name: string; email: string }>;
-  events: DesignCalendarEvent[];
-  analytics: {
-    engagementSeries: Array<{ label: string; value: number }>;
-    platformBreakdown: Array<{ platform: string; count: number }>;
-    campaignPerformance: Array<{
-      id: string;
-      name: string;
-      reach: number;
-      spent: number;
-      roi: number;
-    }>;
-    postingFrequency: number;
-  };
-  widgets: {
-    todayPosts: DesignContentPost[];
-    upcomingCampaigns: DesignCampaign[];
-    pendingDesignRequests: DesignCreativeRequest[];
-    approvalQueue: DesignContentPost[];
-    recentActivity: Array<{ type: string; title: string; at: string; status?: string }>;
-  };
-}
-
-export interface DesignSocialTask {
-  id: string;
-  title: string;
-  description?: string;
-  status: "todo" | "in_progress" | "done";
-  priority?: string;
-  dueDate?: string;
-}
-
-export interface DesignAsset {
-  id: string;
-  name: string;
-  kind?: string;
-  version?: number;
-  category?: string;
-  tags?: string[];
-  folder?: string;
-  mimeType?: string;
-  previewUrl?: string;
-}
-
-export interface DesignRevision {
-  id: string;
-  title: string;
-  status: string;
-  feedback?: string;
-  dueDate?: string;
-}
-
-export interface DesignCalendarEvent {
-  id: string;
-  title: string;
-  startAt: string;
-  endAt: string;
-  eventType?: string;
-}
-
-export type DesignerWorkflowStatus =
-  | "pending"
-  | "in_progress"
-  | "waiting_feedback"
-  | "revision_required"
-  | "approved"
-  | "completed"
-  | "blocked";
-
-export interface DesignerTask {
-  id: string;
-  projectId: string;
-  projectName?: string;
-  campaignName?: string | null;
-  title: string;
-  description?: string;
-  workflowStatus: DesignerWorkflowStatus;
-  taskCategory?: string;
-  categoryLabel?: string;
-  priority?: string;
-  dueDate?: string;
-  platform?: string;
-  dimensions?: string;
-  source?: string;
-  assignedByName?: string | null;
-  assigneeNames?: string[];
-  references?: string[];
-  notes?: string;
-}
-
-export interface CreativeUploadVersion {
-  version: number;
-  label: string;
-  fileName: string;
-  fileUrl?: string;
-  mimeType?: string;
-  fileSize?: number;
-  uploadedBy?: string;
-  createdAt?: string;
-}
-
-export interface CreativeUpload {
-  id: string;
-  title: string;
-  fileName: string;
-  fileUrl?: string;
-  mimeType?: string;
-  fileSize?: number;
-  category?: string;
-  tags?: string[];
-  versions?: CreativeUploadVersion[];
-  currentVersion?: number;
-  status?: string;
-  taskId?: string;
-  projectId?: string;
-  uploadedByName?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface FeedbackComment {
-  id: string;
-  body: string;
-  highlightNote?: string;
-  changeRequest?: string;
-  approvalStatus?: string;
-  authorName?: string;
-  createdAt?: string;
-}
-
-export interface DesignerApproval {
-  id: string;
-  title: string;
-  status: string;
-  reviewerRole?: string;
-  submittedByName?: string;
-  notes?: string;
-  taskId?: string;
-  createdAt?: string;
-}
-
-export interface GraphicDesignerHub {
-  role: string;
-  meta?: { dataSource?: string; description?: string };
-  stats: {
-    assignedTasks: number;
-    urgentDeadlines: number;
-    pendingRevisions: number;
-    pendingApprovals: number;
-    recentUploads: number;
-    unreadNotifications: number;
-    activeProjects: number;
-  };
-  widgets: {
-    assignedTasks: DesignerTask[];
-    upcomingDeadlines: DesignerTask[];
-    revisionRequests: Array<{ id: string; title: string; status: string; commentCount?: number }>;
-    pendingApprovals: DesignerApproval[];
-    recentUploads: CreativeUpload[];
-    teamActivity: Array<{ type: string; title: string; at: string; by?: string }>;
-    notifications: Array<{ id: string; title: string; body: string; readAt?: string | null }>;
-  };
-  tasks: DesignerTask[];
-  uploads: CreativeUpload[];
-  assets: DesignAsset[];
-  revisions: Array<DesignRevision & { comments?: FeedbackComment[] }>;
-  approvals: DesignerApproval[];
-  projects: Array<DesignProject & { taskCount?: number; uploadCount?: number }>;
-  events: DesignCalendarEvent[];
-  notifications: Array<{
-    id: string;
-    title: string;
-    body: string;
-    type?: string;
-    readAt?: string | null;
-  }>;
-  taskCategoryLabels?: Record<string, string>;
-  acceptedMimeTypes?: string[];
-  feedbackFeed?: Array<
-    FeedbackComment & {
-      sourceLabel?: string;
-      authorRole?: string;
-      taskId?: string;
-      revisionId?: string;
-      uploadId?: string;
-    }
-  >;
-  taskComments?: Array<{
-    id: string;
-    taskId: string;
-    body: string;
-    authorName?: string;
-    sourceLabel?: string;
-    createdAt?: string;
-  }>;
-  calendarItems?: Array<{
-    id: string;
-    kind: string;
-    title: string;
-    startAt: string;
-    eventType?: string;
-    status?: string;
-    workflowStatus?: string;
-  }>;
-}
-
-export interface DesignClientHub {
-  projects: Array<
-    DesignProject & {
-      milestones?: Array<{ title: string; dueDate?: string; completed?: boolean; order?: number }>;
-    }
-  >;
-  stats: {
-    projectCount: number;
-    pendingReview: number;
-    approvedCount: number;
-    deliverableCount: number;
-    unreadNotifications: number;
-  };
-  approvals: DesignApprovalItem[];
-  deliverables: CreativeUpload[];
-  downloads: Array<{
-    id: string;
-    title: string;
-    fileName: string;
-    fileUrl: string;
-    mimeType?: string;
-    projectId?: string;
-    kind: string;
-    version?: number;
-  }>;
-  events: DesignCalendarEvent[];
-  calendarItems: Array<{
-    id: string;
-    title: string;
-    startAt: string;
-    endAt?: string;
-    projectId?: string;
-    kind: string;
-  }>;
-  timeline: Array<{
-    id: string;
-    kind: string;
-    at: string;
-    title: string;
-    body: string;
-    projectId?: string;
-    type: string;
-    completed?: boolean;
-  }>;
-  notifications: Array<{
-    id: string;
-    title: string;
-    body: string;
-    type?: string;
-    read?: boolean;
-    createdAt?: string;
-  }>;
-  projectManagers: Array<{ userId: string; name: string; email: string }>;
-  workspaceRole?: string;
-}
-
-export interface DesignClientProjectDetail {
-  project: DesignProject;
-  tasks: DesignTask[];
-  approvals: DesignApprovalItem[];
-  previews: CreativeUpload[];
-}
-
-export interface DesignAgencyHub {
-  persona: string;
-  stats: {
-    activeProjects: number;
-    pendingTasks: number;
-    completedTasks: number;
-    pendingApprovals: number;
-    scheduledPosts: number;
-    campaignCount: number;
-    teamSize: number;
-    revenue: number;
-  };
-  projects: DesignProject[];
-  tasks: DesignTask[];
-  campaigns: DesignCampaign[];
-  posts: DesignContentPost[];
-  socialTasks?: DesignSocialTask[];
-  assets: DesignAsset[];
-  revisions: DesignRevision[];
-  events: DesignCalendarEvent[];
-  members: Array<{
-    userId: string;
-    name: string;
-    email: string;
-    workspaceRole: string;
-    persona?: string;
-  }>;
-  chartData: Array<{ label: string; value: number }>;
-  activities: Array<{ type: string; title: string; at: string; status?: string }>;
 }
 
 /* -------------------- student education types -------------------- */
@@ -5114,6 +3296,9 @@ export interface StudentEducationAttendanceRecord {
   date: string;
   course: string;
   status: "present" | "absent" | "late" | "excused";
+  sessionTitle?: string;
+  startTime?: string;
+  endTime?: string;
   minutesLate?: number;
   note?: string;
 }
@@ -5295,7 +3480,12 @@ export interface TeacherAnnouncement {
   title: string;
   content: string;
   pinned?: boolean;
+  status?: "published" | "archived" | "draft";
+  archivedAt?: string | null;
+  audience?: string;
+  audienceTargets?: Array<{ type: string; workspaceId?: string | null }>;
   createdAt: string;
+  updatedAt?: string;
   attachments?: Array<{ name: string; url?: string }>;
 }
 
@@ -5459,10 +3649,11 @@ export interface TeacherEducationHub {
   todayClasses?: StudentTimetableSlot[];
   todaySchedule: TeacherWorkspaceEvent[];
   upcomingSessions?: StudentTimetableSlot[];
-  submissionsToReview?: unknown[];
+  submissionsToReview?: Array<{ id?: string; _id?: string }>;
   upcomingExams: TeacherClassExam[];
   pendingAssignments: TeacherClassAssignment[];
   recentAnnouncements: TeacherAnnouncement[];
+  announcementHistory?: TeacherAnnouncement[];
   assignmentAnalytics: Array<{
     classAssignmentId: string;
     title: string;
@@ -5478,12 +3669,22 @@ export interface TeacherEducationHub {
     records: Array<{
       id?: string;
       studentId: string;
+      studentName?: string;
       date: string;
       course: string;
+      sessionId?: string;
+      sessionTitle?: string;
+      subject?: string;
+      teacherId?: string;
+      teacherName?: string;
+      classId?: string | null;
+      groupId?: string | null;
+      startTime?: string;
+      endTime?: string;
       status: string;
       note?: string;
     }>;
-    summary: { rate: number; absences: number; late: number };
+    summary: { rate: number; absences: number; late: number; excused?: number };
   };
   grades: unknown[];
   gradeSummary: GradeSummary;
@@ -5512,16 +3713,36 @@ export interface TeacherEducationHub {
   documents: Array<{
     id: string;
     title: string;
+    description?: string;
+    course?: string;
     category?: string;
     kind?: string;
     mimeType?: string;
     size?: number;
     uploadedBy?: string;
+    destinationType?: string;
+    destinationIds?: string[];
+    downloadUrl?: string | null;
+    url?: string;
+    dataUrl?: string;
     createdAt?: string;
+  }>;
+  activityHistory?: Array<{
+    id: string;
+    type: string;
+    action: string;
+    title: string;
+    user: string;
+    at: string;
   }>;
   /** Courses this teacher is assigned to teach (full list for dept heads). */
   teachingCourses: string[];
   canManageAllCourses: boolean;
+  documentDestinations?: {
+    canPickDestinations: boolean;
+    groups: Array<{ id: string; name: string; gradeName?: string | null }>;
+    grades: Array<{ id: string; name: string }>;
+  };
 }
 
 export interface AdminGroupCard {
@@ -5560,6 +3781,9 @@ export interface ScheduleSlot {
   title?: string;
   description?: string;
   className?: string;
+  groupId?: string;
+  groupName?: string;
+  sourceIndex?: number;
 }
 
 export interface AdminEducationHub {
@@ -5603,7 +3827,7 @@ export interface AdminGroupDashboard {
     name: string;
     type: string;
     description: string;
-    schedule: unknown[];
+    schedule: ScheduleSlot[];
     parentWorkspaceId: string | null;
   };
   students: Array<{
@@ -5615,7 +3839,17 @@ export interface AdminGroupDashboard {
     status: string;
   }>;
   teachers: Array<{ userId: string; name: string; email: string; teachingCourses?: string[] }>;
-  attendance: { records: unknown[]; summary: { rate: number; absences: number; late: number } };
+  attendance: {
+    records: unknown[];
+    summary: {
+      rate: number;
+      absences: number;
+      late: number;
+      present?: number;
+      excused?: number;
+      justified?: number;
+    };
+  };
   exams: unknown[];
   assignments: Array<{
     id: string;
@@ -5647,6 +3881,7 @@ export interface AdminTeacherRow {
   workspaceId: string;
   /** All class/group workspaces this teacher belongs to. */
   workspaceIds?: string[];
+  assignedGroupIds?: string[];
   assignedGroups: string[];
   status: string;
   workload: number;
@@ -5673,6 +3908,7 @@ export interface PendingGradeRow {
   subject: string;
   grade: number;
   maxGrade: number;
+  coefficient: number;
   studentId: string;
   studentName: string;
   workspaceId: string;
@@ -5680,6 +3916,24 @@ export interface PendingGradeRow {
   validationStatus: string;
   submittedForValidationAt?: string;
   teacherComment?: string;
+}
+
+export interface ImportedGradePreviewRow {
+  rowNumber: number;
+  gradeId?: string;
+  studentEmail: string;
+  studentName: string;
+  studentId?: string;
+  className: string;
+  workspaceId?: string;
+  subject: string;
+  title: string;
+  grade: number;
+  maxGrade: number;
+  coefficient: number;
+  comment?: string;
+  valid: boolean;
+  errors: string[];
 }
 
 export interface AdminAttendanceReport {
@@ -5729,6 +3983,7 @@ export interface AdminAttendanceGradeTree {
 
 export interface AdminAttendanceSessionColumn {
   key: string;
+  sessionId?: string;
   dayKey: string;
   dayLabel: string;
   label: string;
@@ -5756,13 +4011,38 @@ export interface AdminWeeklyAttendance {
       studentName: string;
       days: Record<
         string,
-        { status: string; note: string; justified: boolean; course?: string } | null
+        {
+          status: string;
+          displayStatus?: string;
+          note: string;
+          justified: boolean;
+          course?: string;
+        } | null
       >;
       sessions?: Record<
         string,
-        { status: string; note: string; justified: boolean; course?: string } | null
+        {
+          status: string;
+          displayStatus?: string;
+          note: string;
+          justified: boolean;
+          course?: string;
+        } | null
       >;
+      summary?: {
+        present: number;
+        absent: number;
+        late: number;
+        justified: number;
+      };
     }>;
+    summary?: {
+      rate: number;
+      present: number;
+      justified: number;
+      absences: number;
+      late: number;
+    };
   };
 }
 
@@ -5775,7 +4055,12 @@ export interface AdminExamGroupBlock {
     subject: string;
     scheduledAt: string;
     status: string;
+    examType?: string;
     room?: string;
+    coefficient?: number;
+    teacherName?: string;
+    teacherUserId?: string;
+    workspaceId?: string;
   }>;
 }
 

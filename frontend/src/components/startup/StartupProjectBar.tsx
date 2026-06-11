@@ -2,10 +2,7 @@ import { Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Panel } from "@/components/dashboard/widgets";
-import {
-  STARTUP_PROJECT_VIEWS,
-  useStartupProject,
-} from "@/modules/startup/StartupProjectContext";
+import { STARTUP_PROJECT_VIEWS, useStartupProject } from "@/modules/startup/StartupProjectContext";
 
 export function StartupProjectBar({ showQuickLinks = true }: { showQuickLinks?: boolean }) {
   const {
@@ -44,7 +41,8 @@ export function StartupProjectBar({ showQuickLinks = true }: { showQuickLinks?: 
         {activeProjectId ? (
           <p className="text-xs text-muted-foreground pb-2 flex items-center gap-1">
             <Link2 className="h-3.5 w-3.5" />
-            Linked to <span className="font-medium text-foreground">{projectName(activeProjectId)}</span>
+            Linked to{" "}
+            <span className="font-medium text-foreground">{projectName(activeProjectId)}</span>
           </p>
         ) : (
           <p className="text-xs text-muted-foreground pb-2">

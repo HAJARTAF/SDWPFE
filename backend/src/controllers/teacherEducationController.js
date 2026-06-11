@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
 import { ApiError } from "../utils/ApiError.js";
 import { User } from "../models/User.js";
+import { Workspace } from "../models/Workspace.js";
+import { UserWorkspaceAccess } from "../models/UserWorkspaceAccess.js";
 import { ClassAssignment } from "../models/ClassAssignment.js";
 import { ClassExam } from "../models/ClassExam.js";
 import { WorkspaceEvent } from "../models/WorkspaceEvent.js";
@@ -12,8 +14,16 @@ import { EducationDocument } from "../models/EducationDocument.js";
 import { AssignmentSubmission } from "../models/AssignmentSubmission.js";
 import { ParentStudentRelation } from "../models/ParentStudentRelation.js";
 import { StudentNotification } from "../models/StudentNotification.js";
-import { buildTeacherHub, buildTeacherTimetable } from "../services/teacherEducationService.js";
-import { notifyDeptHeadsInTree } from "../services/educationSyncService.js";
+import { ParentNotification } from "../models/ParentNotification.js";
+import {
+  buildDocumentDestinations,
+  buildTeacherHub,
+  buildTeacherTimetable,
+} from "../services/teacherEducationService.js";
+import {
+  notifyAnnouncementAudience,
+  notifyDeptHeadsInTree,
+} from "../services/educationSyncService.js";
 import { TeacherParentNote } from "../models/TeacherParentNote.js";
 import { ensureEducationDirectConversation } from "../services/educationMessaging.js";
 import {
@@ -22,13 +32,16 @@ import {
   removeFanOutClassExam,
 } from "../services/studentEducationService.js";
 import { inferFileType, normalizeCategory } from "../services/educationDocumentService.js";
-import { notifyWorkspaceRoleMembers } from "../services/educationSyncService.js";
+import { parseAudienceTargets, assertAudienceTargetsInScope } from "../utils/announcementAudience.js";
 import {
   listWorkspaceStudents,
   computeExamGradeTable,
   computeClassAnalytics,
   computeGradeSummary,
 } from "../utils/educationHelpers.js";
+import {
+  getDescendantWorkspaceIds,
+} from "../services/educationAdminService.js";
 import {
   hasFullEducationScope,
   getTeachingCourses,
@@ -79,6 +92,92 @@ function withId(doc) {
   if (Array.isArray(doc)) return doc.map(withId);
   const id = doc._id != null ? String(doc._id) : doc.id;
   return { ...doc, id };
+}
+
+const RESOURCE_DESTINATIONS = new Set([
+  "entire_department",
+  "grade",
+  "class",
+  "group",
+  "student",
+  "parent",
+  "multiple_classes",
+  "multiple_groups",
+]);
+
+function objectIdList(values = []) {
+  return [...new Set(values.map((v) => String(v ?? "").trim()).filter(Boolean))]
+    .filter((id) => mongoose.isValidObjectId(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+}
+
+async function assertWorkspacesInEducationTree(scope, ids) {
+  if (!ids.length) return;
+  const allowed = new Set(
+    (await getDescendantWorkspaceIds(scope.workspaceId, scope.tenantId)).map(String)
+  );
+  allowed.add(String(scope.workspaceId));
+  for (const id of ids) {
+    if (!allowed.has(String(id))) {
+      throw ApiError.badRequest("Invalid destination workspace");
+    }
+  }
+}
+
+async function listStudentsForWorkspaceIds(scope, workspaceIds) {
+  const byStudent = new Map();
+  for (const wsId of workspaceIds) {
+    const rows = await listWorkspaceStudents(scope.tenantId, wsId);
+    for (const row of rows) byStudent.set(String(row.userId), row);
+  }
+  return [...byStudent.values()];
+}
+
+async function resolveResourceTargets(scope, destinationType, destinationIds) {
+  const type = RESOURCE_DESTINATIONS.has(destinationType) ? destinationType : "class";
+  const ids = objectIdList(destinationIds);
+
+  if (type === "student") {
+    const all = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
+    const allowed = new Map(all.map((s) => [String(s.userId), s]));
+    const selected = ids.map((id) => allowed.get(String(id))).filter(Boolean);
+    if (!selected.length) throw ApiError.badRequest("Select at least one valid student");
+    return { type, ids, students: selected, parents: [] };
+  }
+
+  if (type === "parent") {
+    const relQuery = { tenantId: scope.tenantId };
+    const scopeIds = await getDescendantWorkspaceIds(scope.workspaceId, scope.tenantId);
+    relQuery.workspaceId = {
+      $in: scopeIds.map((id) => new mongoose.Types.ObjectId(id)),
+    };
+    if (ids.length) relQuery.parentUserId = { $in: ids };
+    const rels = await ParentStudentRelation.find(relQuery).lean();
+    if (!rels.length) throw ApiError.badRequest("No linked parents match this destination");
+    const studentIds = [...new Set(rels.map((r) => String(r.studentUserId)))];
+    const all = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
+    const allowed = new Map(all.map((s) => [String(s.userId), s]));
+    return {
+      type,
+      ids,
+      students: studentIds.map((id) => allowed.get(id)).filter(Boolean),
+      parents: rels,
+    };
+  }
+
+  let workspaceIds = ids;
+  if (type === "entire_department") {
+    workspaceIds = [scope.workspaceId];
+  } else {
+    if (!workspaceIds.length) throw ApiError.badRequest("Select at least one destination");
+    await assertWorkspacesInEducationTree(scope, workspaceIds);
+  }
+
+  const students = await listStudentsForWorkspaceIds(scope, workspaceIds);
+  if (!students.length) {
+    throw ApiError.badRequest("No students are enrolled in the selected destination");
+  }
+  return { type, ids: workspaceIds, students, parents: [] };
 }
 
 async function fanOutClassAssignment(scope, classAssignment, teacherName) {
@@ -141,10 +240,14 @@ export async function getTeacherHub(req, res) {
     coursesForUi = [...fromHub];
   }
 
+  const canManageAll = hasFullEducationScope(req);
+  const documentDestinations = await buildDocumentDestinations(scope, canManageAll);
+
   return res.json({
     ...hub,
     teachingCourses: coursesForUi,
-    canManageAllCourses: hasFullEducationScope(req),
+    canManageAllCourses: canManageAll,
+    documentDestinations,
   });
 }
 
@@ -384,45 +487,9 @@ export async function listTeacherExams(req, res) {
 /** POST /teacher/exams */
 export async function createTeacherExam(req, res) {
   assertTeacher(req);
-  const scope = workspaceScope(req);
-  const body = req.body;
-  if (!body.title || !body.subject || !body.scheduledAt) {
-    throw ApiError.badRequest("title, subject, and scheduledAt are required");
-  }
-  assertCourseAllowed(req, body.subject);
-  const exam = await ClassExam.create({
-    ...scope,
-    createdBy: req.user._id,
-    title: body.title,
-    subject: body.subject,
-    examType: body.examType ?? "midterm",
-    scheduledAt: new Date(body.scheduledAt),
-    durationMinutes: body.durationMinutes ?? 120,
-    room: body.room,
-    coefficient: body.coefficient ?? 1,
-    maxGrade: body.maxGrade ?? 20,
-    status: body.status ?? "upcoming",
-  });
-
-  const teacherName = req.user.name ?? "Teacher";
-  await fanOutClassExamToStudents({
-    tenantId: scope.tenantId,
-    workspaceId: scope.workspaceId,
-    classExam: exam,
-    teacherName,
-  });
-
-  await notifyWorkspaceRoleMembers({
-    tenantId: scope.tenantId,
-    workspaceId: scope.workspaceId,
-    roles: ["student"],
-    type: "exam",
-    title: `New exam: ${exam.title}`,
-    body: `${exam.subject} · ${new Date(exam.scheduledAt).toLocaleString()}`,
-    linkView: "exams",
-  });
-
-  return res.status(201).json(exam);
+  throw ApiError.forbidden(
+    "Exams and coefficients are scheduled by the department head. Ask your department administration to schedule this exam.",
+  );
 }
 
 /** PATCH /teacher/exams/:examId/grades */
@@ -459,7 +526,7 @@ export async function upsertExamGrades(req, res) {
           kind: exam.examType === "quiz" ? "quiz" : "exam",
           grade: gradeVal,
           maxGrade: entry.maxGrade ?? exam.maxGrade,
-          coefficient: entry.coefficient ?? exam.coefficient,
+          coefficient: exam.coefficient ?? 1,
           comment: entry.comment ?? "",
           teacherName,
           term: "semester2",
@@ -555,6 +622,7 @@ export async function getTeacherAttendance(req, res) {
     const d = new Date(req.query.date);
     filter.date = { $gte: startOfDay(d), $lte: endOfDay(d) };
   }
+  if (req.query.sessionId) filter.sessionId = String(req.query.sessionId);
   const records = await AttendanceRecord.find(filter).sort({ date: -1 }).lean();
   return res.json({ records, students });
 }
@@ -563,7 +631,7 @@ export async function getTeacherAttendance(req, res) {
 export async function upsertAttendance(req, res) {
   assertTeacher(req);
   const scope = workspaceScope(req);
-  const { studentId, date, course, status, note, justified } = req.body;
+  const { studentId, date, course, status, note, justified, sessionId } = req.body;
   if (!studentId || !date || !course || !status) {
     throw ApiError.badRequest("studentId, date, course, and status are required");
   }
@@ -577,12 +645,21 @@ export async function upsertAttendance(req, res) {
       studentId,
       date: startOfDay(new Date(date)),
       course,
+      ...(sessionId ? { sessionId: String(sessionId) } : {}),
     },
     {
       $set: {
         status: finalStatus,
         note: note ?? "",
         minutesLate: status === "late" ? Number(req.body.minutesLate ?? 0) : 0,
+        sessionTitle: req.body.sessionTitle ?? course,
+        subject: req.body.subject ?? course,
+        teacherId: req.user._id,
+        teacherName: req.user.name ?? "Teacher",
+        classId: req.body.classId ?? req.body.groupId ?? scope.workspaceId,
+        groupId: req.body.groupId ?? null,
+        startTime: req.body.startTime ?? "",
+        endTime: req.body.endTime ?? "",
       },
     },
     { upsert: true, new: true }
@@ -611,6 +688,13 @@ export async function createAnnouncement(req, res) {
   const scope = workspaceScope(req);
   const { title, content, attachments, pinned } = req.body;
   if (!title || !content) throw ApiError.badRequest("title and content are required");
+  const targets = parseAudienceTargets({
+    audienceTargets: req.body.audienceTargets,
+    audience: req.body.audience ?? "students",
+    targetGradeId: req.body.targetGradeId,
+    targetGroupId: req.body.targetGroupId,
+  });
+  await assertAudienceTargetsInScope(scope.tenantId, scope.workspaceId, targets);
   const doc = await EducationAnnouncement.create({
     ...scope,
     createdBy: req.user._id,
@@ -618,20 +702,78 @@ export async function createAnnouncement(req, res) {
     content,
     attachments: attachments ?? [],
     pinned: !!pinned,
-    audience: "students",
+    audience: targets[0]?.type === "all" ? "all" : "students",
+    audienceTargets: targets,
+    status: "published",
   });
 
-  await notifyWorkspaceRoleMembers({
+  await notifyAnnouncementAudience({
+    tenantId: scope.tenantId,
+    schoolRootWorkspaceId: scope.workspaceId,
+    targets,
+    title: `Announcement: ${title}`,
+    body: content.slice(0, 200),
+    linkView: "announcements",
+  });
+  await notifyDeptHeadsInTree({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
-    roles: ["student", "viewer"],
     type: "announcement",
-    title: `Announcement: ${title}`,
+    title: `Teacher announcement: ${title}`,
     body: content.slice(0, 200),
     linkView: "announcements",
   });
 
   return res.status(201).json(doc);
+}
+
+/** PATCH /teacher/announcements/:announcementId */
+export async function updateAnnouncement(req, res) {
+  assertTeacher(req);
+  const scope = workspaceScope(req);
+  const patch = {};
+  for (const key of ["title", "content", "pinned"]) {
+    if (key in req.body) patch[key] = req.body[key];
+  }
+  if (Array.isArray(req.body.audienceTargets) || req.body.audience) {
+    const targets = parseAudienceTargets(req.body);
+    await assertAudienceTargetsInScope(scope.tenantId, scope.workspaceId, targets);
+    patch.audienceTargets = targets;
+    patch.audience = targets[0]?.type === "all" ? "all" : "students";
+  }
+  const doc = await EducationAnnouncement.findOneAndUpdate(
+    { _id: req.params.announcementId, ...scope, createdBy: req.user._id },
+    { $set: patch },
+    { new: true }
+  );
+  if (!doc) throw ApiError.notFound("Announcement not found");
+  return res.json(doc);
+}
+
+/** PATCH /teacher/announcements/:announcementId/archive */
+export async function archiveAnnouncement(req, res) {
+  assertTeacher(req);
+  const scope = workspaceScope(req);
+  const doc = await EducationAnnouncement.findOneAndUpdate(
+    { _id: req.params.announcementId, ...scope, createdBy: req.user._id },
+    { $set: { status: "archived", archivedAt: new Date() } },
+    { new: true }
+  );
+  if (!doc) throw ApiError.notFound("Announcement not found");
+  return res.json(doc);
+}
+
+/** DELETE /teacher/announcements/:announcementId */
+export async function deleteAnnouncement(req, res) {
+  assertTeacher(req);
+  const scope = workspaceScope(req);
+  const result = await EducationAnnouncement.deleteOne({
+    _id: req.params.announcementId,
+    ...scope,
+    createdBy: req.user._id,
+  });
+  if (!result.deletedCount) throw ApiError.notFound("Announcement not found");
+  return res.json({ ok: true });
 }
 
 /** GET /teacher/documents */
@@ -651,12 +793,24 @@ export async function listTeacherDocuments(req, res) {
 export async function uploadTeacherDocument(req, res) {
   assertTeacher(req);
   const scope = workspaceScope(req);
-  const { title, description, course, mimeType, fileName, dataUrl, category, size } = req.body;
+  const {
+    title,
+    description,
+    course,
+    mimeType,
+    fileName,
+    dataUrl,
+    category,
+    size,
+    destinationType,
+    destinationIds,
+  } = req.body;
   if (!title) throw ApiError.badRequest("title is required");
   const docCourse = course ?? "General";
   assertCourseAllowed(req, docCourse);
 
-  const students = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
+  const targets = await resolveResourceTargets(scope, destinationType, destinationIds ?? []);
+  const students = targets.students;
   const classDocumentId = new mongoose.Types.ObjectId();
   const teacherName = req.user.name ?? "Teacher";
   const resolvedFileName = fileName || title;
@@ -674,6 +828,7 @@ export async function uploadTeacherDocument(req, res) {
 
   const docs = students.map((s) => ({
     ...scope,
+    workspaceId: s.workspaceId ?? scope.workspaceId,
     studentId: s.userId,
     classDocumentId,
     title,
@@ -688,19 +843,18 @@ export async function uploadTeacherDocument(req, res) {
     url: dataUrl ?? null,
     size: approxSize,
     uploadedBy: teacherName,
+    uploadedByUserId: req.user._id,
     uploadedByRole: "teacher",
+    destinationType: targets.type,
+    destinationIds: targets.ids,
   }));
 
-  if (docs.length) {
+  if (docs.length && targets.type !== "parent") {
     await EducationDocument.insertMany(docs);
-  } else {
-    throw ApiError.badRequest(
-      "No students are enrolled in this class yet. Add students to the group, then publish again."
-    );
   }
 
   try {
-    await notifyWorkspaceRoleMembers({
+    if (false) await Promise.resolve({
       tenantId: scope.tenantId,
       workspaceId: scope.workspaceId,
       roles: ["student"],
@@ -709,11 +863,48 @@ export async function uploadTeacherDocument(req, res) {
       body: `${docCourse} · ${normalizeCategory(category)}`,
       linkView: "documents",
     });
+    if (targets.type === "parent") {
+      const parentRows = targets.parents.map((rel) => ({
+        tenantId: scope.tenantId,
+        workspaceId: rel.workspaceId,
+        parentUserId: rel.parentUserId,
+        studentId: rel.studentUserId,
+        type: "document",
+        title: `New resource for parents: ${title}`,
+        body: `${docCourse} - ${normalizeCategory(category)}`,
+        linkView: "notifications",
+      }));
+      if (parentRows.length) await ParentNotification.insertMany(parentRows);
+    } else {
+      await StudentNotification.insertMany(
+        students.map((s) => ({
+          tenantId: scope.tenantId,
+          workspaceId: s.workspaceId ?? scope.workspaceId,
+          studentId: s.userId,
+          type: "document",
+          title: `New document: ${title}`,
+          body: `${docCourse} - ${normalizeCategory(category)}`,
+          linkView: "documents",
+        }))
+      );
+    }
+    await notifyDeptHeadsInTree({
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      type: "document",
+      title: `Resource uploaded: ${title}`,
+      body: `${teacherName} shared a resource with ${targets.type}.`,
+      linkView: "documents",
+    });
   } catch (notifyErr) {
     console.warn("[teacher] document notify failed:", notifyErr);
   }
 
-  return res.status(201).json({ classDocumentId: String(classDocumentId), count: docs.length });
+  return res.status(201).json({
+    classDocumentId: String(classDocumentId),
+    count: targets.type === "parent" ? targets.parents.length : docs.length,
+    destinationType: targets.type,
+  });
 }
 
 /** GET /teacher/attendance/roster?date=&course= */
@@ -740,20 +931,24 @@ export async function getAttendanceRoster(req, res) {
   }
   assertCourseAllowed(req, course);
 
-  const students = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
+  const rosterWorkspaceId = req.query.groupId || req.query.classId || scope.workspaceId;
+  const students = await listWorkspaceStudents(scope.tenantId, rosterWorkspaceId);
   const enrollmentIds = [...new Set(students.map((s) => s.workspaceId))];
-  const records = await AttendanceRecord.find({
+  const recordFilter = {
     tenantId: scope.tenantId,
     workspaceId: { $in: enrollmentIds.length ? enrollmentIds : [scope.workspaceId] },
     date: { $gte: date, $lte: endOfDay(date) },
     course,
-  }).lean();
+  };
+  if (req.query.sessionId) recordFilter.sessionId = String(req.query.sessionId);
+  const records = await AttendanceRecord.find(recordFilter).lean();
 
   const byStudent = Object.fromEntries(records.map((r) => [String(r.studentId), r]));
 
   return res.json({
     date: date.toISOString(),
     course,
+    sessionId: req.query.sessionId ?? null,
     roster: students.map((s) => {
       const rec = byStudent[String(s.userId)];
       return {
@@ -772,14 +967,15 @@ export async function getAttendanceRoster(req, res) {
 export async function bulkAttendance(req, res) {
   assertTeacher(req);
   const scope = workspaceScope(req);
-  const { date, course, entries } = req.body;
-  if (!date || !course || !Array.isArray(entries)) {
-    throw ApiError.badRequest("date, course, and entries are required");
+  const { date, course, entries, session } = req.body;
+  if (!date || !course || !Array.isArray(entries) || !session?.id) {
+    throw ApiError.badRequest("session, date, course, and entries are required");
   }
   assertCourseAllowed(req, course);
   const day = startOfDay(new Date(date));
   const results = [];
-  const rosterStudents = await listWorkspaceStudents(scope.tenantId, scope.workspaceId);
+  const rosterWorkspaceId = session.groupId || session.classId || scope.workspaceId;
+  const rosterStudents = await listWorkspaceStudents(scope.tenantId, rosterWorkspaceId);
   const classByStudent = Object.fromEntries(
     rosterStudents.map((s) => [String(s.userId), s.workspaceId])
   );
@@ -799,12 +995,21 @@ export async function bulkAttendance(req, res) {
         studentId: entry.studentId,
         date: day,
         course,
+        sessionId: String(session.id),
       },
       {
         $set: {
           status,
           note: entry.note ?? "",
           minutesLate: rawStatus === "late" ? Number(entry.minutesLate ?? 0) : 0,
+          sessionTitle: session.title ?? course,
+          subject: session.subject ?? course,
+          teacherId: req.user._id,
+          teacherName: req.user.name ?? "Teacher",
+          classId: session.classId ?? session.groupId ?? studentWorkspaceId,
+          groupId: session.groupId ?? null,
+          startTime: session.startTime ?? "",
+          endTime: session.endTime ?? "",
         },
       },
       { upsert: true, new: true }
@@ -821,6 +1026,15 @@ export async function bulkAttendance(req, res) {
       linkView: "attendance",
     });
   }
+
+  await notifyDeptHeadsInTree({
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    type: "attendance",
+    title: `Attendance saved: ${session.title ?? course}`,
+    body: `${results.length} attendance record(s) saved by ${req.user.name ?? "Teacher"}.`,
+    linkView: "attendance",
+  });
 
   return res.json({ saved: results.length, records: withId(results) });
 }

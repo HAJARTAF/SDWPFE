@@ -22,8 +22,9 @@ export function AdminTimetableHub({
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Timetable management</h1>
         <p className="text-sm text-muted-foreground">
-          Class timetables are for students (full weekly schedule). Professor timetables are built
-          separately for each teacher — only their assigned courses and sessions.
+          Class timetables are the official schedule for students. Professor timetables are built
+          automatically from those class rows where each teacher is assigned — view, edit, or export
+          them here.
         </p>
       </div>
 
@@ -51,7 +52,6 @@ export function AdminTimetableHub({
           workspaceId={workspaceId}
           sector={sector}
           initialGroupId={initialGroupId}
-          embedded
         />
       ) : (
         <AdminTeacherTimetableEditor workspaceId={workspaceId} />

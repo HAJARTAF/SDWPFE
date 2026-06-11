@@ -8,6 +8,7 @@ import {
   listProjects,
   createProject,
   updateProject,
+  deleteProject,
   listSprints,
   createSprint,
   updateSprint,
@@ -38,8 +39,14 @@ import {
   listNotifications,
   markNotificationsRead,
   listActivity,
-  getAnalytics,
   generateInvestorReport,
+  generateProjectReport,
+  listTeams,
+  createTeam,
+  updateTeam,
+  deleteTeam,
+  assignProjectToTeam,
+  ensureProjectConversation,
   listPresence,
 } from "../controllers/startupController.js";
 import { startupDocumentUpload } from "../middleware/startupUploadMiddleware.js";
@@ -52,6 +59,9 @@ router.get("/hub", asyncHandler(getHub));
 router.get("/projects", asyncHandler(listProjects));
 router.post("/projects", asyncHandler(createProject));
 router.patch("/projects/:projectId", asyncHandler(updateProject));
+router.post("/projects/:projectId/conversation", asyncHandler(ensureProjectConversation));
+router.delete("/projects/:projectId", asyncHandler(deleteProject));
+router.post("/projects/:projectId/reports", asyncHandler(generateProjectReport));
 router.get("/sprints", asyncHandler(listSprints));
 router.post("/sprints", asyncHandler(createSprint));
 router.patch("/sprints/:sprintId", asyncHandler(updateSprint));
@@ -86,8 +96,12 @@ router.post(
 router.get("/notifications", asyncHandler(listNotifications));
 router.post("/notifications/read", asyncHandler(markNotificationsRead));
 router.get("/activity", asyncHandler(listActivity));
-router.get("/analytics", asyncHandler(getAnalytics));
 router.post("/reports/investor", asyncHandler(generateInvestorReport));
+router.get("/teams", asyncHandler(listTeams));
+router.post("/teams", asyncHandler(createTeam));
+router.patch("/teams/:teamId", asyncHandler(updateTeam));
+router.delete("/teams/:teamId", asyncHandler(deleteTeam));
+router.post("/teams/:teamId/assign-project", asyncHandler(assignProjectToTeam));
 router.get("/presence", asyncHandler(listPresence));
 
 export default router;

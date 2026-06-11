@@ -1,21 +1,70 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { format, addWeeks, subWeeks } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   api,
   type AdminAttendanceGradeTree,
   type AdminAttendanceSessionColumn,
   type AdminWeeklyAttendance,
 } from "@/lib/api";
+import {
+  attendanceStatusClass,
+  attendanceStatusLabel,
+} from "@/modules/education/admin/attendanceLabels";
 import { cn } from "@/lib/utils";
 
-function statusColor(status: string | null) {
-  if (!status) return "bg-muted";
-  if (status === "present" || status === "excused") return "bg-emerald-500/20 text-emerald-700";
-  if (status === "late") return "bg-amber-500/20 text-amber-700";
-  return "bg-rose-500/20 text-rose-700";
+type AttendanceCell = NonNullable<
+  NonNullable<AdminWeeklyAttendance["weekly"]["rows"][number]["sessions"]>[string]
+>;
+
+function StatusBadge({ cell }: { cell: AttendanceCell | null }) {
+  if (!cell?.status) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  return (
+    <span
+      className={cn(
+        "inline-block min-w-[64px] rounded px-1.5 py-0.5 text-[10px] font-medium",
+        attendanceStatusClass(cell.status),
+      )}
+      title={[cell.course, cell.note].filter(Boolean).join(" — ") || undefined}
+    >
+      {attendanceStatusLabel(cell)}
+    </span>
+  );
+}
+
+type WeeklyRow = AdminWeeklyAttendance["weekly"]["rows"][number];
+
+function WeekSummary({ summary }: { summary: WeeklyRow["summary"] }) {
+  if (!summary) return null;
+  return (
+    <div className="flex flex-wrap gap-1 text-[10px]">
+      {summary.present > 0 && (
+        <Badge variant="outline" className="border-emerald-500/40 text-emerald-700">
+          P {summary.present}
+        </Badge>
+      )}
+      {summary.absent > 0 && (
+        <Badge variant="outline" className="border-rose-500/40 text-rose-700">
+          A {summary.absent}
+        </Badge>
+      )}
+      {summary.late > 0 && (
+        <Badge variant="outline" className="border-amber-500/40 text-amber-700">
+          L {summary.late}
+        </Badge>
+      )}
+      {summary.justified > 0 && (
+        <Badge variant="outline" className="border-blue-500/40 text-blue-700">
+          J {summary.justified}
+        </Badge>
+      )}
+    </div>
+  );
 }
 
 export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string }) {
@@ -24,6 +73,7 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
   const [groupId, setGroupId] = useState<string | null>(null);
   const [weekStart, setWeekStart] = useState(new Date());
   const [weekly, setWeekly] = useState<AdminWeeklyAttendance | null>(null);
+  const [loadingWeekly, setLoadingWeekly] = useState(false);
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -34,13 +84,23 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
   }, [workspaceId]);
 
   const loadWeekly = useCallback(async () => {
-    if (!workspaceId || !groupId) return;
-    const data = await api.adminEducation.attendanceWeekly(
-      workspaceId,
-      groupId,
-      weekStart.toISOString(),
-    );
-    setWeekly(data);
+    if (!workspaceId || !groupId) {
+      setWeekly(null);
+      return;
+    }
+    setLoadingWeekly(true);
+    try {
+      const data = await api.adminEducation.attendanceWeekly(
+        workspaceId,
+        groupId,
+        weekStart.toISOString(),
+      );
+      setWeekly(data);
+    } catch {
+      setWeekly(null);
+    } finally {
+      setLoadingWeekly(false);
+    }
   }, [workspaceId, groupId, weekStart]);
 
   useEffect(() => {
@@ -48,18 +108,42 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
   }, [loadWeekly]);
 
   const selectedGrade = tree?.grades.find((g) => g.id === gradeId);
-  const groups = selectedGrade?.groups ?? tree?.unassignedGroups ?? [];
+  const groups = useMemo(
+    () => selectedGrade?.groups ?? tree?.unassignedGroups ?? [],
+    [selectedGrade, tree?.unassignedGroups],
+  );
   const sessions: AdminAttendanceSessionColumn[] = weekly?.weekly.sessions ?? [];
-  const daysWithSessions = weekly?.weekly.daysWithSessions ?? [];
+  const weekSummary = weekly?.weekly.summary;
+
+  useEffect(() => {
+    if (!gradeId && tree?.grades.length) {
+      setGradeId(tree.grades[0].id);
+    }
+  }, [tree, gradeId]);
+
+  useEffect(() => {
+    if (gradeId && groups.length && !groupId) {
+      setGroupId(groups[0].id);
+    }
+  }, [gradeId, groups, groupId]);
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Attendance</h1>
         <p className="text-sm text-muted-foreground">
-          Select a grade and class to review attendance per course and time slot for each day of the
-          week
+          Per course session — teachers mark each class slot (not one status per day). Columns match
+          the class timetable.
         </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2 text-xs">
+        <span className={cn("rounded px-2 py-1", attendanceStatusClass("present"))}>Present</span>
+        <span className={cn("rounded px-2 py-1", attendanceStatusClass("absent"))}>Absent</span>
+        <span className={cn("rounded px-2 py-1", attendanceStatusClass("late"))}>Late</span>
+        <span className={cn("rounded px-2 py-1", attendanceStatusClass("excused"))}>
+          Justified absence
+        </span>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
@@ -120,70 +204,82 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
             </div>
           </Panel>
 
-          {groupId && weekly && (
+          {groupId && (
             <Panel
-              title={weekly.group.name}
-              subtitle={`Week of ${format(new Date(weekly.weekly.weekStart), "MMM d, yyyy")} · by course & hour`}
+              title={weekly?.group.name ?? "Class"}
+              subtitle={
+                weekly
+                  ? `Week of ${format(new Date(weekly.weekly.weekStart), "MMM d, yyyy")} · synced with teacher roll call`
+                  : "Select a class"
+              }
             >
-              <div className="mb-4 flex items-center justify-between">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setWeekStart((d) => subWeeks(d, 1))}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <span className="text-sm font-medium">{format(weekStart, "MMMM yyyy")}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setWeekStart((d) => addWeeks(d, 1))}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setWeekStart((d) => subWeeks(d, 1))}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="text-sm font-medium">{format(weekStart, "MMMM yyyy")}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setWeekStart((d) => addWeeks(d, 1))}
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+                {weekSummary && (
+                  <p className="text-xs text-muted-foreground">
+                    Week totals: {weekSummary.present ?? 0} present · {weekSummary.absences ?? 0}{" "}
+                    absent · {weekSummary.late ?? 0} late · {weekSummary.justified ?? 0} justified
+                  </p>
+                )}
               </div>
 
-              {sessions.length === 0 ? (
+              {loadingWeekly ? (
+                <p className="text-sm text-muted-foreground">Loading attendance…</p>
+              ) : !weekly ? (
+                <p className="text-sm text-muted-foreground">Could not load attendance.</p>
+              ) : weekly.weekly.rows.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  No timetable slots for this class yet. Add the weekly schedule under Grades &amp;
-                  groups, or teachers can mark attendance by course and slots will appear here.
+                  No students in this class. Enroll students under Grades &amp; groups.
+                </p>
+              ) : sessions.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No course sessions for this week. Add a class timetable under{" "}
+                  <strong>Timetable management</strong> so each course slot appears here for
+                  attendance tracking.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[720px] border-collapse text-sm">
                     <thead>
                       <tr className="border-b text-left text-muted-foreground">
-                        <th className="sticky left-0 z-10 bg-card py-2 pr-3" rowSpan={2}>
+                        <th className="sticky left-0 z-10 min-w-[120px] bg-card py-2 pr-3">
                           Student
                         </th>
-                        {daysWithSessions.map((day) =>
-                          day.sessions.length > 0 ? (
-                            <th
-                              key={day.key}
-                              colSpan={day.sessions.length}
-                              className="border-l border-border/60 px-1 py-2 text-center text-xs font-semibold"
-                            >
-                              {day.label}
-                            </th>
-                          ) : null,
-                        )}
-                      </tr>
-                      <tr className="border-b text-left text-muted-foreground">
-                        {daysWithSessions.flatMap((day) =>
-                          day.sessions.map((sess) => (
-                            <th
-                              key={sess.key}
-                              className="min-w-[72px] border-l border-border/40 px-1 py-2 text-center align-bottom"
-                            >
-                              <div className="text-[10px] font-medium text-foreground">
-                                {sess.label}
-                              </div>
-                              <div className="mt-0.5 line-clamp-2 text-[10px] leading-tight">
-                                {sess.course}
-                              </div>
-                            </th>
-                          )),
-                        )}
+                        <th className="min-w-[88px] border-l border-border/60 px-2 py-2 text-center text-xs">
+                          Week summary
+                        </th>
+                        {sessions.map((sess) => (
+                          <th
+                            key={sess.key}
+                            className="min-w-[88px] border-l border-border/40 px-1 py-2 text-center align-bottom"
+                          >
+                            <div className="text-[10px] font-semibold text-foreground">
+                              {sess.dayLabel}
+                            </div>
+                            <div className="mt-0.5 text-[10px] font-medium text-foreground">
+                              {sess.label}
+                            </div>
+                            <div className="mt-0.5 line-clamp-2 text-[10px] leading-tight text-muted-foreground">
+                              {sess.course}
+                            </div>
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
@@ -192,6 +288,9 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
                           <td className="sticky left-0 z-10 bg-card py-2 pr-3 font-medium">
                             {row.studentName}
                           </td>
+                          <td className="border-l border-border/30 px-2 py-2 text-center align-top">
+                            <WeekSummary summary={row.summary} />
+                          </td>
                           {sessions.map((sess) => {
                             const cell = row.sessions?.[sess.key] ?? null;
                             return (
@@ -199,21 +298,7 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
                                 key={sess.key}
                                 className="border-l border-border/30 px-1 py-2 text-center"
                               >
-                                <span
-                                  className={cn(
-                                    "inline-block min-w-[52px] rounded px-1 py-0.5 text-[10px] capitalize",
-                                    statusColor(cell?.status ?? null),
-                                  )}
-                                  title={
-                                    cell
-                                      ? [cell.course ?? sess.course, cell.note]
-                                          .filter(Boolean)
-                                          .join(" — ")
-                                      : undefined
-                                  }
-                                >
-                                  {cell?.status ?? "—"}
-                                </span>
+                                <StatusBadge cell={cell} />
                               </td>
                             );
                           })}
@@ -223,12 +308,6 @@ export function AdminAttendanceGrades({ workspaceId }: { workspaceId?: string })
                   </table>
                 </div>
               )}
-
-              <p className="mt-3 text-xs text-muted-foreground">
-                Each column is one scheduled course (time from the class timetable). Teachers mark
-                attendance per course; absent or late cells can be justified when a student request
-                is approved.
-              </p>
             </Panel>
           )}
         </div>

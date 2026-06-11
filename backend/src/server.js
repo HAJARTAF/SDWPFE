@@ -16,14 +16,6 @@ async function start() {
   const server = app.listen(env.port, () => {
     initializeStartupSocket(server);
     console.log(`[server] SDW API listening on http://localhost:${env.port} (${env.nodeEnv})`);
-    if (env.nodeEnv !== "production") {
-      console.log(
-        `[server] Marketing hub: GET /api/workspaces/:workspaceId/design/marketing/hub`
-      );
-      console.log(
-        `[server] Designer hub: GET /api/workspaces/:workspaceId/design/designer/hub`
-      );
-    }
   });
 
   // --- Graceful shutdown (HTTP puis MongoDB via config/db.js) ---

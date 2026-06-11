@@ -99,9 +99,10 @@ export function StudentAttendance({ workspaceId }: { workspaceId?: string }) {
           {records.slice(0, 12).map((r) => (
             <li key={r.id} className="flex items-center justify-between py-3 text-sm">
               <div>
-                <span className="font-medium">{r.course}</span>
+                <span className="font-medium">{r.sessionTitle ?? r.course}</span>
                 <span className="ml-2 text-muted-foreground">
                   {format(new Date(r.date), "MMM d, yyyy")}
+                  {r.startTime ? ` · ${r.startTime}${r.endTime ? `–${r.endTime}` : ""}` : ""}
                 </span>
               </div>
               <Badge variant={statusVariant(r.status)}>{statusLabel(r.status)}</Badge>

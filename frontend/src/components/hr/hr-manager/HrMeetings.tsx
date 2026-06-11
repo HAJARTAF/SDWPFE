@@ -6,7 +6,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Panel } from "@/components/dashboard/widgets";
 import { HrPageHeader, HrEmpty, HrLoading } from "@/modules/hr/hrShared";
-import { toast } from "sonner";
+import { extractFirstUrl } from "@/modules/hr/meetingLinks";
+import { notify } from "@/lib/feedback";
 
 export function HrMeetings({ workspaceId }: { workspaceId: string }) {
   const [meetings, setMeetings] = useState<HrMeeting[]>([]);
@@ -16,6 +17,8 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
   const [title, setTitle] = useState("");
   const [scheduledAt, setScheduledAt] = useState("");
   const [comment, setComment] = useState("");
+  const [meetingType, setMeetingType] = useState<"online" | "physical">("physical");
+  const [location, setLocation] = useState("");
   const [attendeeUserIds, setAttendeeUserIds] = useState<string[]>([]);
 
   const load = useCallback(async () => {
@@ -29,7 +32,7 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
       setEmployees(em);
     } catch (e) {
       const msg = e instanceof ApiClientError ? e.message : "Could not load meetings";
-      toast.error(msg);
+      notify.error(msg);
     } finally {
       setLoading(false);
     }
@@ -48,7 +51,11 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim() || !scheduledAt) {
-      toast.error("Title and date/time are required");
+      notify.warning("Title and date/time are required");
+      return;
+    }
+    if (meetingType === "online" && !extractFirstUrl(comment)) {
+      notify.warning("Add the meeting link (URL) in the description for online meetings");
       return;
     }
     setSaving(true);
@@ -57,9 +64,11 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
         title: title.trim(),
         scheduledAt,
         description: comment.trim(),
+        meetingType,
+        location: meetingType === "physical" ? location.trim() : "",
         attendeeUserIds,
       });
-      toast.success("Meeting scheduled");
+      notify.success("Meeting created");
       setTitle("");
       setScheduledAt("");
       setComment("");
@@ -67,7 +76,7 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
       await load();
     } catch (err) {
       const msg = err instanceof ApiClientError ? err.message : "Could not create meeting";
-      toast.error(msg);
+      notify.error(msg);
     } finally {
       setSaving(false);
     }
@@ -102,13 +111,43 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="meeting-comment">Comment</Label>
+            <Label>Meeting type</Label>
+            <select
+              className="flex h-9 w-full max-w-xs rounded-md border border-input bg-background px-3 text-sm"
+              value={meetingType}
+              onChange={(e) => setMeetingType(e.target.value as "online" | "physical")}
+            >
+              <option value="physical">Physical (location only)</option>
+              <option value="online">Online (paste meeting link in description)</option>
+            </select>
+          </div>
+
+          {meetingType === "physical" ? (
+            <div className="space-y-2">
+              <Label htmlFor="meeting-location">Location</Label>
+              <Input
+                id="meeting-location"
+                value={location}
+                onChange={(ev) => setLocation(ev.target.value)}
+                placeholder="Office, room, address…"
+              />
+            </div>
+          ) : null}
+
+          <div className="space-y-2">
+            <Label htmlFor="meeting-comment">
+              {meetingType === "online" ? "Description & meeting link" : "Description"}
+            </Label>
             <Textarea
               id="meeting-comment"
               rows={3}
               value={comment}
               onChange={(ev) => setComment(ev.target.value)}
-              placeholder="Agenda, notes, or instructions for attendees…"
+              placeholder={
+                meetingType === "online"
+                  ? "Agenda, notes, and the full meeting URL (e.g. https://zoom.us/j/…)"
+                  : "Agenda, notes, or instructions for attendees…"
+              }
             />
           </div>
 
@@ -152,7 +191,9 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
           <HrEmpty message="No meetings scheduled." />
         ) : (
           <ul className="space-y-4 text-sm">
-            {meetings.map((m) => (
+            {meetings.map((m) => {
+              const joinUrl = extractFirstUrl(m.description);
+              return (
               <li key={m.id} className="border-b pb-3 last:border-0 last:pb-0">
                 <div className="flex justify-between gap-2 font-medium">
                   <span>{m.title}</span>
@@ -161,7 +202,21 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
                   </span>
                 </div>
                 {m.description ? (
-                  <p className="mt-1 text-muted-foreground">{m.description}</p>
+                  <p className="mt-1 text-muted-foreground whitespace-pre-wrap">{m.description}</p>
+                ) : null}
+                {m.meetingType === "online" && joinUrl ? (
+                  <p className="mt-1">
+                    <a
+                      className="text-primary underline"
+                      href={joinUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Join meeting
+                    </a>
+                  </p>
+                ) : m.location ? (
+                  <p className="mt-1 text-muted-foreground">Location: {m.location}</p>
                 ) : null}
                 {m.attendeeNames && m.attendeeNames.length > 0 ? (
                   <p className="mt-1">
@@ -170,7 +225,8 @@ export function HrMeetings({ workspaceId }: { workspaceId: string }) {
                   </p>
                 ) : null}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </Panel>

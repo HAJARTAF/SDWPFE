@@ -17,17 +17,27 @@ import { StartupDocument } from "../models/StartupDocument.js";
 import { StartupNotification } from "../models/StartupNotification.js";
 import { StartupActivityLog } from "../models/StartupActivityLog.js";
 import { StartupPresence } from "../models/StartupPresence.js";
+import { StartupTeam } from "../models/StartupTeam.js";
+import { Conversation } from "../models/Conversation.js";
 import { ApiError } from "../utils/ApiError.js";
 import {
   scope,
   createStartupNotification,
+  notifyUsers,
   notifyWorkspaceRoles,
   recordStartupActivity,
   recomputeSprintMetrics,
+  syncProjectKpis,
+  buildOnlineMeetingLink,
   getStartupPersona,
+  isClientRole,
   isInvestorRole,
+  canManageStartupWorkspace,
+  getMemberAccessibleProjectIds,
+  scopeFilterToProjectIds,
+  assertStartupProjectAccess,
 } from "./startupSyncService.js";
-import { ensureStartupWorkspaceSeed } from "./startupWorkspaceSeed.js";
+import { syncStartupTaskToRoadmap } from "./startupTaskRoadmapSync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STARTUP_UPLOAD_ROOT = path.join(__dirname, "../../uploads/startup");
@@ -50,21 +60,28 @@ function workspaceRole(req) {
   return req.effectiveAccess?.workspaceRole ?? req.workspaceAccess?.workspaceRole ?? "member";
 }
 
-function assertNotInvestor(req) {
-  if (isInvestorRole(workspaceRole(req))) {
-    throw ApiError.forbidden("Investors have read-only access to this resource");
+function assertNotClient(req) {
+  if (isClientRole(workspaceRole(req))) {
+    throw ApiError.forbidden("Clients have read-only access to this resource");
+  }
+}
+
+/** @deprecated */
+const assertNotInvestor = assertNotClient;
+
+function assertTeamLeader(req) {
+  assertNotClient(req);
+  if (!canManageStartupWorkspace(workspaceRole(req))) {
+    throw ApiError.forbidden("Only administration or team leaders can perform this action");
   }
 }
 
 function isProductManagerRole(req) {
-  return workspaceRole(req) === "manager";
+  return canManageStartupWorkspace(workspaceRole(req));
 }
 
 function assertProductManager(req) {
-  assertNotInvestor(req);
-  if (!isProductManagerRole(req)) {
-    throw ApiError.forbidden("Only the product manager can manage budgets and funding data");
-  }
+  assertTeamLeader(req);
 }
 
 const FINANCE_KPI_TYPES = new Set(["runway", "expense", "investment"]);
@@ -77,45 +94,27 @@ function assertFinanceKpiAccess(req, metricType) {
   }
 }
 
-function isDeveloperPersona(req) {
-  return getStartupPersona(workspaceRole(req)) === "developer";
+function isMemberPersona(req) {
+  const persona = getStartupPersona(workspaceRole(req));
+  return persona === "member";
 }
 
-async function getDeveloperAssignedProjectIds(req) {
-  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
-  const rows = await StartupProject.find({
-    ...s(tenantId, workspaceId),
-    archived: false,
-    assignedDevelopers: actorId(req),
-  })
-    .select("_id")
-    .lean();
-  return rows.map((r) => r._id);
+/** @deprecated */
+const isDeveloperPersona = isMemberPersona;
+
+async function getMemberProjectIds(req) {
+  return getMemberAccessibleProjectIds(req.user.tenantId, req.workspace._id, actorId(req));
 }
+
+/** @deprecated */
+const getDeveloperAssignedProjectIds = getMemberProjectIds;
 
 async function assertDeveloperProjectAccess(req, projectId) {
-  if (!isDeveloperPersona(req) || !projectId) return;
-  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
-  const ok = await StartupProject.exists({
-    ...s(tenantId, workspaceId),
-    _id: oid(projectId),
-    assignedDevelopers: actorId(req),
-  });
-  if (!ok) throw ApiError.forbidden("You are not assigned to this project");
+  await assertStartupProjectAccess(req, projectId);
 }
 
-function scopeFilterToDeveloperProjects(filter, projectIds) {
-  if (!projectIds.length) {
-    filter.projectId = { $in: [] };
-    return;
-  }
-  if (filter.projectId) {
-    const allowed = projectIds.some((id) => String(id) === String(filter.projectId));
-    if (!allowed) filter.projectId = { $in: [] };
-    return;
-  }
-  filter.projectId = { $in: projectIds };
-}
+/** @deprecated */
+const scopeFilterToDeveloperProjects = scopeFilterToProjectIds;
 
 function formatProjectRow(row) {
   const doc = formatLeanDoc(row);
@@ -172,6 +171,30 @@ function formatLeanDoc(doc) {
   return id != null ? { ...rest, id } : { ...rest };
 }
 
+function formatTaskComment(comment) {
+  const raw = comment?.toJSON ? comment.toJSON() : { ...comment };
+  const authorRaw = raw.authorId;
+  let author = null;
+  let authorId = raw.authorId;
+  if (authorRaw && typeof authorRaw === "object") {
+    author = {
+      id: String(authorRaw._id ?? authorRaw.id),
+      name: authorRaw.name,
+      email: authorRaw.email,
+    };
+    authorId = author.id;
+  } else if (authorId) {
+    authorId = String(authorId);
+  }
+  return {
+    id: raw.id ?? (raw._id != null ? String(raw._id) : undefined),
+    body: raw.body ?? "",
+    createdAt: raw.createdAt,
+    authorId,
+    author,
+  };
+}
+
 function formatTask(doc) {
   const raw = doc?.toJSON ? doc.toJSON() : { ...doc };
   const id = raw.id ?? (raw._id ? String(raw._id) : undefined);
@@ -187,8 +210,11 @@ function formatTask(doc) {
   } else if (assignedTo) {
     assignedTo = String(assignedTo);
   }
-  const { _id, __v, ...rest } = raw;
-  return { ...rest, id, assignedTo: assignedTo ?? undefined, assignee };
+  const comments = Array.isArray(raw.comments)
+    ? raw.comments.map((c) => formatTaskComment(c))
+    : [];
+  const { _id, __v, comments: _comments, ...rest } = raw;
+  return { ...rest, id, assignedTo: assignedTo ?? undefined, assignee, comments };
 }
 
 async function notifyTaskAssigned(tenantId, workspaceId, userId, task) {
@@ -207,18 +233,18 @@ async function notifyTaskAssigned(tenantId, workspaceId, userId, task) {
 /* ---------- hub ---------- */
 
 export async function getStartupHub(req) {
-  await ensureStartupWorkspaceSeed({
-    tenantId: req.user.tenantId,
-    workspaceId: req.workspace._id,
-    userId: actorId(req),
-  });
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
   const role = workspaceRole(req);
   const persona = getStartupPersona(role);
 
   const projectFilter = { ...s(tenantId, workspaceId), archived: false };
-  if (persona === "developer") {
-    projectFilter.assignedDevelopers = actorId(req);
+  let memberProjectIds = null;
+  if (persona === "member") {
+    memberProjectIds = await getMemberProjectIds(req);
+    projectFilter._id = { $in: memberProjectIds };
+  }
+  if (persona === "client") {
+    projectFilter.clientUserId = actorId(req);
   }
 
   const projects = await StartupProject.find(projectFilter)
@@ -226,7 +252,7 @@ export async function getStartupHub(req) {
     .limit(20)
     .populate("assignedProductManager", "name email")
     .lean();
-  const developerProjectIds = persona === "developer" ? projects.map((p) => p._id) : null;
+  const developerProjectIds = persona === "member" ? memberProjectIds : null;
 
   const sprintFilter = { ...s(tenantId, workspaceId), sprintStatus: "active" };
   const bugFilter = {
@@ -249,11 +275,19 @@ export async function getStartupHub(req) {
     activity,
     members,
     presence,
+    teams,
   ] = await Promise.all([
     StartupSprint.find(sprintFilter).limit(10).lean(),
     isInvestorRole(role) ? [] : StartupBug.find(bugFilter).sort({ severity: -1, createdAt: -1 }).limit(15).lean(),
     StartupDeployment.find(deployFilter).sort({ deploymentDate: -1 }).limit(10).lean(),
-    StartupKPI.find({ ...s(tenantId, workspaceId) }).sort({ generatedAt: -1 }).limit(30).lean(),
+    StartupKPI.find(
+      developerProjectIds
+        ? { ...s(tenantId, workspaceId), projectId: { $in: developerProjectIds } }
+        : { ...s(tenantId, workspaceId) },
+    )
+      .sort({ generatedAt: -1 })
+      .limit(30)
+      .lean(),
     StartupNotification.find({ ...s(tenantId, workspaceId), userId: actorId(req), readAt: null })
       .sort({ createdAt: -1 })
       .limit(20)
@@ -261,13 +295,21 @@ export async function getStartupHub(req) {
     StartupActivityLog.find({ ...s(tenantId, workspaceId) }).sort({ createdAt: -1 }).limit(25).lean(),
     UserWorkspaceAccess.find({ workspaceId }).populate("userId", "name email").lean(),
     StartupPresence.find({ ...s(tenantId, workspaceId) }).lean(),
+    StartupTeam.find(
+      persona === "member"
+        ? { ...s(tenantId, workspaceId), memberIds: actorId(req) }
+        : { ...s(tenantId, workspaceId) },
+    )
+      .sort({ updatedAt: -1 })
+      .limit(20)
+      .lean(),
   ]);
 
   const tasksDueFilter = {
     ...s(tenantId, workspaceId),
     status: { $ne: "done" },
   };
-  if (persona === "developer") {
+  if (persona === "member") {
     tasksDueFilter.assignedTo = actorId(req);
     if (developerProjectIds?.length) {
       tasksDueFilter.projectId = { $in: developerProjectIds };
@@ -282,11 +324,11 @@ export async function getStartupHub(req) {
   const roadmap = await StartupRoadmap.find(roadmapFilter).sort({ targetDate: 1 }).limit(30).lean();
 
   const dailyLogs =
-    persona === "investor"
+    persona === "client"
       ? []
       : await StartupDailyLog.find({ ...s(tenantId, workspaceId) })
           .sort({ logDate: -1 })
-          .limit(persona === "developer" ? 7 : 20)
+          .limit(persona === "member" ? 7 : 20)
           .lean();
 
   const funding = {
@@ -303,17 +345,28 @@ export async function getStartupHub(req) {
     openBugs,
     recentDeployments,
     kpis,
-    notifications,
+    notifications: notifications.map((n) => formatLeanDoc(n)),
     activity: isInvestorRole(role)
       ? activity.filter((a) => !["bug_reported", "bug_fixed"].includes(a.type))
       : activity,
-    members: members.map((m) => ({
-      id: m._id,
-      workspaceRole: m.workspaceRole,
-      user: m.userId,
-      presence: presence.find((p) => String(p.userId) === String(m.userId?._id ?? m.userId)),
-    })),
+    members: members.map((m) => {
+      const u = m.userId;
+      const userId = u?._id ?? u;
+      return {
+        id: m._id,
+        workspaceRole: m.workspaceRole,
+        user: u
+          ? {
+              id: String(userId),
+              name: u.name ?? "",
+              email: u.email ?? "",
+            }
+          : null,
+        presence: presence.find((p) => String(p.userId) === String(userId)),
+      };
+    }),
     presence,
+    teams: await Promise.all(teams.map((t) => formatTeamRow(t))),
     tasksDue,
     roadmap,
     dailyLogs,
@@ -330,15 +383,15 @@ export async function getStartupHub(req) {
 /* ---------- projects ---------- */
 
 export async function listProjects(req) {
-  await ensureStartupWorkspaceSeed({
-    tenantId: req.user.tenantId,
-    workspaceId: req.workspace._id,
-    userId: actorId(req),
-  });
   const filter = { ...s(req.user.tenantId, req.workspace._id), archived: false };
   if (req.query.archived === "true") filter.archived = true;
-  if (isDeveloperPersona(req)) {
-    filter.assignedDevelopers = actorId(req);
+  const persona = getStartupPersona(workspaceRole(req));
+  if (persona === "member") {
+    const ids = await getMemberProjectIds(req);
+    filter._id = { $in: ids };
+  }
+  if (persona === "client") {
+    filter.clientUserId = actorId(req);
   }
   const rows = await StartupProject.find(filter)
     .sort({ updatedAt: -1 })
@@ -429,12 +482,28 @@ export async function createProject(req) {
         ]
       : [];
 
+  let teamId;
+  if (body.teamId) {
+    const team = await StartupTeam.findOne({ _id: oid(body.teamId), ...s(tenantId, workspaceId) });
+    if (!team) throw ApiError.badRequest("Team not found");
+    teamId = team._id;
+  }
+
+  let clientUserId;
+  if (body.clientUserId) {
+    const [cid] = await resolveWorkspaceMemberIds(tenantId, workspaceId, [body.clientUserId], {
+      roles: ["viewer"],
+    });
+    clientUserId = cid;
+  }
+
   const doc = await StartupProject.create({
     ...s(tenantId, workspaceId),
     title: body.title.trim(),
     description: body.description ?? "",
     category: body.category,
     productType: body.productType,
+    projectType: body.projectType ?? "development",
     status: body.status,
     priority: body.priority,
     roadmapStage: body.roadmapStage,
@@ -442,6 +511,11 @@ export async function createProject(req) {
     founderId: body.founderId ?? actorId(req),
     assignedProductManager,
     assignedDevelopers,
+    teamId,
+    clientUserId,
+    clientName: body.clientName ?? "",
+    tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+    deadline: parseOptionalDate(body.deadline),
     milestones,
     releaseVersion: body.releaseVersion ?? "",
     repositoryLinks: parseLinkList(body.repositoryLinks),
@@ -451,6 +525,48 @@ export async function createProject(req) {
     startDate: parseOptionalDate(body.startDate),
     releaseDate: parseOptionalDate(body.releaseDate),
   });
+
+  if (teamId) {
+    await StartupTeam.updateOne({ _id: teamId }, { $addToSet: { projectIds: doc._id } });
+    const team = await StartupTeam.findById(teamId).lean();
+    if (team) {
+      await syncStartupProjectConversation({
+        tenantId,
+        workspaceId,
+        projectId: doc._id,
+        projectTitle: doc.title,
+        teamId: team._id,
+        memberIds: team.memberIds ?? [],
+        actorUserId: actorId(req),
+      });
+    }
+    if (team?.memberIds?.length) {
+      await notifyUsers(
+        {
+          ...s(tenantId, workspaceId),
+          type: "project_created",
+          title: "New project assigned to your team",
+          body: doc.title,
+          linkKind: "project",
+          linkId: doc._id,
+        },
+        team.memberIds.map(String),
+      );
+    }
+  }
+
+  await notifyWorkspaceRoles(
+    {
+      ...s(tenantId, workspaceId),
+      type: "project_created",
+      title: "New project",
+      body: doc.title,
+      linkKind: "project",
+      linkId: doc._id,
+    },
+    ["owner", "admin", "manager", "member"],
+  );
+
   await recordStartupActivity({
     ...s(req.user.tenantId, req.workspace._id),
     projectId: doc._id,
@@ -458,6 +574,27 @@ export async function createProject(req) {
     type: "project_created",
     title: `Project created: ${doc.title}`,
   });
+  return formatLeanDoc(doc);
+}
+
+export async function deleteProject(req) {
+  assertTeamLeader(req);
+  const doc = await StartupProject.findOne({
+    _id: oid(req.params.projectId),
+    ...s(req.user.tenantId, req.workspace._id),
+  });
+  if (!doc) throw ApiError.notFound("Project not found");
+  if (req.query.hard === "true") {
+    await doc.deleteOne();
+    await StartupTeam.updateMany(
+      { ...s(req.user.tenantId, req.workspace._id) },
+      { $pull: { projectIds: doc._id } },
+    );
+    return { deleted: true };
+  }
+  doc.archived = true;
+  doc.status = "archived";
+  await doc.save();
   return formatLeanDoc(doc);
 }
 
@@ -475,9 +612,10 @@ export async function updateProject(req) {
   });
   if (!doc) throw ApiError.notFound("Project not found");
   const allowed = [
-    "title", "description", "category", "productType", "status", "priority", "roadmapStage",
-    "completionPercentage", "assignedProductManager", "assignedDevelopers", "releaseVersion",
-    "repositoryLinks", "deploymentLinks", "estimatedBudget", "actualCost", "startDate", "releaseDate", "archived",
+    "title", "description", "category", "productType", "projectType", "status", "priority", "roadmapStage",
+    "completionPercentage", "assignedProductManager", "assignedDevelopers", "teamId", "clientName", "tags",
+    "deadline", "releaseVersion", "repositoryLinks", "deploymentLinks", "estimatedBudget", "actualCost",
+    "startDate", "releaseDate", "archived",
   ];
   for (const key of allowed) {
     if (body[key] === undefined) continue;
@@ -517,6 +655,74 @@ export async function updateProject(req) {
 
 /* ---------- sprints ---------- */
 
+function fmtSprintDate(value) {
+  if (!value) return "—";
+  return new Date(value).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+async function getProjectMemberUserIds(tenantId, workspaceId, project, excludeUserId) {
+  const ids = new Set();
+  for (const uid of project?.assignedDevelopers ?? []) {
+    if (uid) ids.add(String(uid));
+  }
+  if (project?.teamId) {
+    const team = await StartupTeam.findOne({ _id: project.teamId, ...s(tenantId, workspaceId) })
+      .select("memberIds")
+      .lean();
+    for (const uid of team?.memberIds ?? []) {
+      if (uid) ids.add(String(uid));
+    }
+  }
+  if (excludeUserId) ids.delete(String(excludeUserId));
+  return [...ids];
+}
+
+async function enrichSprints(rows, tenantId, workspaceId) {
+  if (!rows?.length) return [];
+  const creatorIds = [...new Set(rows.map((r) => r.createdBy).filter(Boolean).map(String))];
+  const projectIds = [...new Set(rows.map((r) => r.projectId).filter(Boolean).map(String))];
+  const [creators, projects] = await Promise.all([
+    creatorIds.length
+      ? User.find({ _id: { $in: creatorIds } })
+          .select("name email")
+          .lean()
+      : [],
+    projectIds.length
+      ? StartupProject.find({ _id: { $in: projectIds } })
+          .select("title")
+          .lean()
+      : [],
+  ]);
+  const creatorMap = Object.fromEntries(creators.map((u) => [String(u._id), u]));
+  const projectMap = Object.fromEntries(projects.map((p) => [String(p._id), p]));
+  return rows.map((row) => {
+    const base = formatLeanDoc(row);
+    const creator = row.createdBy ? creatorMap[String(row.createdBy)] : null;
+    const project = projectMap[String(row.projectId)];
+    return {
+      ...base,
+      createdBy: row.createdBy ? String(row.createdBy) : undefined,
+      createdByName: creator?.name ?? "",
+      projectTitle: project?.title ?? "",
+    };
+  });
+}
+
+function buildSprintNotificationBody({ sprintName, projectTitle, startDate, endDate, sprintGoal, leaderName }) {
+  const lines = [
+    sprintName,
+    projectTitle ? `Project: ${projectTitle}` : "",
+    `${fmtSprintDate(startDate)} → ${fmtSprintDate(endDate)}`,
+    sprintGoal ? `Goal: ${sprintGoal}` : "",
+    leaderName ? `Scheduled by ${leaderName}. Open the sprint board for your tasks.` : "Open the sprint board for details.",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
 export async function listSprints(req) {
   const filter = { ...s(req.user.tenantId, req.workspace._id) };
   if (req.query.projectId) {
@@ -526,44 +732,87 @@ export async function listSprints(req) {
     const ids = await getDeveloperAssignedProjectIds(req);
     scopeFilterToDeveloperProjects(filter, ids);
   }
-  return StartupSprint.find(filter).sort({ startDate: -1 }).lean();
+  const rows = await StartupSprint.find(filter).sort({ startDate: -1 }).lean();
+  return enrichSprints(rows, req.user.tenantId, req.workspace._id);
 }
 
 export async function createSprint(req) {
-  assertNotInvestor(req);
+  assertTeamLeader(req);
   const body = req.body || {};
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const projectId = oid(body.projectId);
+  await assertStartupProjectAccess(req, projectId);
+  const project = await StartupProject.findOne({ _id: projectId, ...s(tenantId, workspaceId) }).lean();
+  if (!project) throw ApiError.notFound("Project not found");
+
+  const startBase = body.startDate ? new Date(body.startDate) : new Date();
+  const endDefault = new Date(startBase);
+  endDefault.setDate(endDefault.getDate() + 14);
+  const startDate = startBase;
+  const endDate = body.endDate ? new Date(body.endDate) : endDefault;
+  const creator = actorId(req);
+  const leader = await User.findById(creator).select("name email").lean();
+
   const doc = await StartupSprint.create({
-    ...s(req.user.tenantId, req.workspace._id),
-    projectId: oid(body.projectId),
+    ...s(tenantId, workspaceId),
+    projectId,
     sprintName: body.sprintName,
-    startDate: body.startDate,
-    endDate: body.endDate,
+    startDate,
+    endDate,
     sprintGoal: body.sprintGoal ?? "",
     sprintStatus: body.sprintStatus ?? "planned",
+    createdBy: creator,
   });
-  await StartupProject.updateOne(
-    { _id: doc.projectId },
-    { $addToSet: { linkedSprints: doc._id } }
-  );
+  await StartupProject.updateOne({ _id: doc.projectId }, { $addToSet: { linkedSprints: doc._id } });
   await recordStartupActivity({
-    ...s(req.user.tenantId, req.workspace._id),
+    ...s(tenantId, workspaceId),
     projectId: doc.projectId,
-    actorId: actorId(req),
+    actorId: creator,
     type: "sprint_created",
     title: `Sprint created: ${doc.sprintName}`,
+    body: project.title ?? "",
   });
-  await notifyWorkspaceRoles(
-    {
-      ...s(req.user.tenantId, req.workspace._id),
-      type: "sprint_assigned",
-      title: "New sprint",
-      body: doc.sprintName,
-      linkKind: "sprint",
-      linkId: doc._id,
-    },
-    ["manager", "member"]
-  );
-  return doc;
+
+  const memberIds = await getProjectMemberUserIds(tenantId, workspaceId, project, creator);
+  const notificationBody = buildSprintNotificationBody({
+    sprintName: doc.sprintName,
+    projectTitle: project.title,
+    startDate: doc.startDate,
+    endDate: doc.endDate,
+    sprintGoal: doc.sprintGoal,
+    leaderName: leader?.name ?? "Team leader",
+  });
+
+  if (memberIds.length) {
+    await notifyUsers(
+      {
+        ...s(tenantId, workspaceId),
+        type: "sprint_assigned",
+        title: "New sprint assigned",
+        body: notificationBody,
+        linkKind: "sprint",
+        linkId: doc._id,
+        linkProjectId: String(doc.projectId),
+      },
+      memberIds,
+    );
+  } else {
+    await notifyWorkspaceRoles(
+      {
+        ...s(tenantId, workspaceId),
+        type: "sprint_assigned",
+        title: "New sprint assigned",
+        body: notificationBody,
+        linkKind: "sprint",
+        linkId: doc._id,
+        linkProjectId: String(doc.projectId),
+      },
+      ["member"],
+    );
+  }
+
+  const [enriched] = await enrichSprints([doc.toObject()], tenantId, workspaceId);
+  return enriched ?? formatLeanDoc(doc);
 }
 
 export async function updateSprint(req) {
@@ -579,6 +828,20 @@ export async function updateSprint(req) {
   }
   await doc.save();
   await recomputeSprintMetrics(doc._id, req.user.tenantId, req.workspace._id);
+  await syncProjectKpis(doc.tenantId, doc.workspaceId, doc.projectId);
+  if (doc.sprintStatus === "completed") {
+    await notifyWorkspaceRoles(
+      {
+        ...s(req.user.tenantId, req.workspace._id),
+        type: "sprint_completed",
+        title: "Sprint completed",
+        body: doc.sprintName,
+        linkKind: "sprint",
+        linkId: doc._id,
+      },
+      ["owner", "admin", "manager", "member"],
+    );
+  }
   return doc;
 }
 
@@ -601,7 +864,8 @@ export async function listTasks(req) {
   if (req.query.status) filter.status = req.query.status;
   const rows = await StartupTask.find(filter)
     .sort({ updatedAt: -1 })
-    .populate("assignedTo", "name email");
+    .populate("assignedTo", "name email")
+    .populate("comments.authorId", "name email");
   return rows.map((row) => formatTask(row));
 }
 
@@ -632,6 +896,11 @@ export async function createTask(req) {
   if (doc.assignedTo) {
     await notifyTaskAssigned(tenantId, workspaceId, doc.assignedTo, doc);
   }
+  try {
+    await syncStartupTaskToRoadmap(doc, actorId(req));
+  } catch (syncErr) {
+    console.error("[startup] task roadmap sync failed", syncErr);
+  }
   await doc.populate("assignedTo", "name email");
   return formatTask(doc);
 }
@@ -646,6 +915,19 @@ export async function updateTask(req) {
   const prevStatus = doc.status;
   const prevAssignee = doc.assignedTo ? String(doc.assignedTo) : null;
   const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+
+  if (isMemberPersona(req)) {
+    const uid = String(actorId(req));
+    if (!doc.assignedTo || String(doc.assignedTo) !== uid) {
+      throw ApiError.forbidden("You can only update tasks assigned to you");
+    }
+    const memberForbidden = ["assignedTo", "title", "description", "projectId", "sprintId", "priority", "taskType"];
+    for (const key of memberForbidden) {
+      if (req.body?.[key] !== undefined) {
+        throw ApiError.forbidden("Members can only update status, hours, and blockers on assigned tasks");
+      }
+    }
+  }
 
   if (req.body?.assignedTo !== undefined) {
     const next = await resolveTaskAssignee(tenantId, workspaceId, req.body.assignedTo);
@@ -667,27 +949,51 @@ export async function updateTask(req) {
   if (doc.sprintId) {
     await recomputeSprintMetrics(doc.sprintId, req.user.tenantId, req.workspace._id);
   }
-  if (prevStatus !== "done" && doc.status === "done") {
-    await recordStartupActivity({
-      ...s(req.user.tenantId, req.workspace._id),
-      projectId: doc.projectId,
-      actorId: actorId(req),
-      type: "task_completed",
-      title: `Task completed: ${doc.title}`,
-    });
-    await notifyWorkspaceRoles(
-      {
+  try {
+    if (prevStatus !== doc.status && isMemberPersona(req)) {
+      await notifyWorkspaceRoles(
+        {
+          ...s(tenantId, workspaceId),
+          type: "task_status_changed",
+          title: "Task status updated",
+          body: `${doc.title}: ${prevStatus.replace(/_/g, " ")} → ${doc.status.replace(/_/g, " ")}`,
+          linkKind: "task",
+          linkId: doc._id,
+        },
+        ["owner", "admin", "manager"],
+      );
+    }
+    if (prevStatus !== "done" && doc.status === "done") {
+      await recordStartupActivity({
         ...s(req.user.tenantId, req.workspace._id),
+        projectId: doc.projectId,
+        actorId: actorId(req),
         type: "task_completed",
-        title: "Task completed",
-        body: doc.title,
-        linkKind: "task",
-        linkId: doc._id,
-      },
-      ["owner", "admin", "manager"]
-    );
+        title: `Task completed: ${doc.title}`,
+      });
+      await notifyWorkspaceRoles(
+        {
+          ...s(req.user.tenantId, req.workspace._id),
+          type: "task_completed",
+          title: "Task completed",
+          body: doc.title,
+          linkKind: "task",
+          linkId: doc._id,
+        },
+        ["owner", "admin", "manager"],
+      );
+    }
+  } catch (notifyErr) {
+    console.error("[startup] task update notification failed", notifyErr);
   }
+  try {
+    await syncStartupTaskToRoadmap(doc, actorId(req));
+  } catch (syncErr) {
+    console.error("[startup] task roadmap sync failed", syncErr);
+  }
+  await syncProjectKpis(tenantId, workspaceId, doc.projectId);
   await doc.populate("assignedTo", "name email");
+  await doc.populate("comments.authorId", "name email");
   return formatTask(doc);
 }
 
@@ -698,9 +1004,37 @@ export async function addTaskComment(req) {
     ...s(req.user.tenantId, req.workspace._id),
   });
   if (!doc) throw ApiError.notFound("Task not found");
-  doc.comments.push({ authorId: actorId(req), body: req.body?.body ?? "" });
+  const body = String(req.body?.body ?? "").trim();
+  if (!body) throw ApiError.badRequest("Comment cannot be empty");
+  await assertDeveloperProjectAccess(req, doc.projectId);
+  if (isMemberPersona(req)) {
+    const uid = String(actorId(req));
+    if (!doc.assignedTo || String(doc.assignedTo) !== uid) {
+      throw ApiError.forbidden("You can only comment on tasks assigned to you");
+    }
+  }
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  doc.comments.push({ authorId: actorId(req), body });
   await doc.save();
-  return doc;
+  await doc.populate("assignedTo", "name email");
+  await doc.populate("comments.authorId", "name email");
+  const actor = await User.findById(actorId(req)).select("name").lean();
+  try {
+    await notifyWorkspaceRoles(
+      {
+        ...s(tenantId, workspaceId),
+        type: "task_comment",
+        title: "New task comment",
+        body: `${actor?.name ?? "Team member"} on "${doc.title}": ${body.slice(0, 160)}`,
+        linkKind: "task",
+        linkId: doc._id,
+      },
+      ["owner", "admin", "manager"],
+    );
+  } catch (notifyErr) {
+    console.error("[startup] task comment notification failed", notifyErr);
+  }
+  return formatTask(doc);
 }
 
 /* ---------- bugs ---------- */
@@ -755,12 +1089,13 @@ export async function createBug(req) {
 }
 
 export async function updateBug(req) {
-  assertNotInvestor(req);
+  assertNotClient(req);
   const doc = await StartupBug.findOne({
     _id: oid(req.params.bugId),
     ...s(req.user.tenantId, req.workspace._id),
   });
   if (!doc) throw ApiError.notFound("Bug not found");
+  const prevAssignee = doc.assignedTo ? String(doc.assignedTo) : null;
   const allowed = ["title", "severity", "environment", "reproductionSteps", "screenshots", "status", "assignedTo"];
   for (const key of allowed) {
     if (req.body?.[key] !== undefined) doc[key] = req.body[key];
@@ -776,6 +1111,19 @@ export async function updateBug(req) {
     });
   }
   await doc.save();
+  const nextAssignee = doc.assignedTo ? String(doc.assignedTo) : null;
+  if (req.body?.assignedTo !== undefined && nextAssignee && nextAssignee !== prevAssignee) {
+    await createStartupNotification({
+      ...s(doc.tenantId, doc.workspaceId),
+      userId: nextAssignee,
+      type: "bug_assigned",
+      title: "Bug assigned to you",
+      body: doc.title,
+      linkKind: "bug",
+      linkId: doc._id,
+    });
+  }
+  await syncProjectKpis(doc.tenantId, doc.workspaceId, doc.projectId);
   return doc;
 }
 
@@ -845,8 +1193,10 @@ export async function listRoadmap(req) {
 }
 
 export async function createRoadmapItem(req) {
-  assertNotInvestor(req);
+  assertNotClient(req);
   const body = req.body || {};
+  if (!body.projectId) throw ApiError.badRequest("Select a project before creating roadmap items");
+  await assertStartupProjectAccess(req, body.projectId);
   const doc = await StartupRoadmap.create({
     ...s(req.user.tenantId, req.workspace._id),
     projectId: oid(body.projectId),
@@ -872,8 +1222,9 @@ export async function createRoadmapItem(req) {
       linkKind: "roadmap",
       linkId: doc._id,
     },
-    ["owner", "admin", "manager", "viewer"]
+    ["owner", "admin", "manager", "member", "viewer"]
   );
+  await syncProjectKpis(req.user.tenantId, req.workspace._id, doc.projectId);
   return doc;
 }
 
@@ -885,6 +1236,7 @@ export async function updateRoadmapItem(req) {
   });
   if (!doc) throw ApiError.notFound("Roadmap item not found");
   if (isInvestorRole(role)) throw ApiError.forbidden();
+  await assertStartupProjectAccess(req, doc.projectId);
   const allowed = ["milestone", "description", "targetDate", "status", "progress", "approvedByFounder"];
   for (const key of allowed) {
     if (req.body?.[key] !== undefined) doc[key] = req.body[key];
@@ -893,6 +1245,7 @@ export async function updateRoadmapItem(req) {
     doc.approvedByFounder = true;
   }
   await doc.save();
+  await syncProjectKpis(doc.tenantId, doc.workspaceId, doc.projectId);
   return doc;
 }
 
@@ -900,13 +1253,32 @@ export async function updateRoadmapItem(req) {
 
 export async function listKpis(req) {
   const filter = { ...s(req.user.tenantId, req.workspace._id) };
-  if (req.query.projectId) filter.projectId = oid(req.query.projectId);
+  const persona = getStartupPersona(workspaceRole(req));
+  if (req.query.projectId) {
+    await assertStartupProjectAccess(req, req.query.projectId);
+    filter.projectId = oid(req.query.projectId);
+  } else if (persona === "member") {
+    const ids = await getMemberProjectIds(req);
+    scopeFilterToProjectIds(filter, ids);
+  } else if (persona === "client") {
+    const clientProjects = await StartupProject.find({
+      ...s(req.user.tenantId, req.workspace._id),
+      clientUserId: actorId(req),
+    })
+      .select("_id")
+      .lean();
+    scopeFilterToProjectIds(
+      filter,
+      clientProjects.map((p) => p._id),
+    );
+  }
   const rows = await StartupKPI.find(filter).sort({ generatedAt: -1 }).limit(100).lean();
   return rows.map((row) => formatLeanDoc(row));
 }
 
 export async function createKpi(req) {
   const body = req.body || {};
+  await assertStartupProjectAccess(req, body.projectId);
   const metricType = body.metricType ?? "custom";
   assertFinanceKpiAccess(req, metricType);
   if (!body.metricName?.trim()) throw ApiError.badRequest("Metric name is required");
@@ -938,6 +1310,7 @@ export async function updateKpi(req) {
     ...s(req.user.tenantId, req.workspace._id),
   });
   if (!doc) throw ApiError.notFound("KPI not found");
+  if (doc.projectId) await assertStartupProjectAccess(req, doc.projectId);
   const nextType = req.body?.metricType ?? doc.metricType ?? "custom";
   assertFinanceKpiAccess(req, nextType);
   const body = req.body || {};
@@ -957,6 +1330,7 @@ export async function updateKpi(req) {
     if (!Number.isNaN(d.getTime())) doc.generatedAt = d;
   }
   if (body.projectId !== undefined) {
+    if (body.projectId) await assertStartupProjectAccess(req, body.projectId);
     doc.projectId = body.projectId ? oid(body.projectId) : undefined;
   }
   await doc.save();
@@ -969,6 +1343,7 @@ export async function deleteKpi(req) {
     ...s(req.user.tenantId, req.workspace._id),
   });
   if (!doc) throw ApiError.notFound("KPI not found");
+  if (doc.projectId) await assertStartupProjectAccess(req, doc.projectId);
   assertFinanceKpiAccess(req, doc.metricType ?? "custom");
   await doc.deleteOne();
   return { deleted: true };
@@ -1105,10 +1480,20 @@ export async function createMeeting(req) {
     body.participants ?? body.participantIds ?? [],
   );
 
+  const meetingType = body.meetingType === "physical" ? "physical" : "online";
+  let meetingLink = body.meetingLink ?? "";
+  if (meetingType === "online" && !meetingLink?.trim()) {
+    meetingLink = buildOnlineMeetingLink(workspaceId, body.title);
+  }
+
   const doc = await StartupMeeting.create({
     tenantId,
     workspaceId,
+    projectId: body.projectId ? oid(body.projectId) : undefined,
+    teamId: body.teamId ? oid(body.teamId) : undefined,
     title: body.title.trim(),
+    meetingType,
+    meetingLink,
     scheduledAt,
     durationMinutes: body.durationMinutes ?? 60,
     location: body.location ?? "",
@@ -1121,10 +1506,25 @@ export async function createMeeting(req) {
   await recordStartupActivity({
     tenantId,
     workspaceId,
+    projectId: doc.projectId,
     actorId: actorId(req),
     type: "meeting_created",
     title: `Meeting: ${doc.title}`,
   });
+  if (participants.length) {
+    await notifyUsers(
+      {
+        tenantId,
+        workspaceId,
+        type: "meeting_scheduled",
+        title: "Meeting scheduled",
+        body: meetingType === "online" ? `${doc.title} — ${meetingLink}` : doc.title,
+        linkKind: "meeting",
+        linkId: doc._id,
+      },
+      participants.map(String),
+    );
+  }
   return (await enrichStartupMeetings([doc.toObject()]))[0];
 }
 
@@ -1145,6 +1545,10 @@ export async function updateMeeting(req) {
     "agenda",
     "decisions",
     "actionItems",
+    "projectId",
+    "teamId",
+    "meetingType",
+    "meetingLink",
   ];
   for (const key of allowed) {
     if (body[key] !== undefined) doc[key] = body[key];
@@ -1260,13 +1664,14 @@ export async function uploadDocument(req) {
 /* ---------- notifications ---------- */
 
 export async function listNotifications(req) {
-  return StartupNotification.find({
+  const rows = await StartupNotification.find({
     ...s(req.user.tenantId, req.workspace._id),
     userId: actorId(req),
   })
     .sort({ createdAt: -1 })
     .limit(50)
     .lean();
+  return rows.map((n) => formatLeanDoc(n));
 }
 
 export async function markNotificationsRead(req) {
@@ -1386,6 +1791,331 @@ export async function generateInvestorReport(req) {
   });
 
   return { document: doc, content };
+}
+
+/* ---------- teams ---------- */
+
+async function formatTeamRow(row) {
+  const base = formatLeanDoc(row);
+  const memberIds = (row.memberIds ?? []).map((id) => String(id));
+  const users =
+    memberIds.length > 0
+      ? await User.find({ _id: { $in: memberIds.map(oid) } })
+          .select("name email")
+          .lean()
+      : [];
+  base.members = users.map((u) => ({ id: String(u._id), name: u.name, email: u.email }));
+  base.projectIds = (row.projectIds ?? []).map((id) => String(id));
+  return base;
+}
+
+export async function listTeams(req) {
+  const filter = { ...s(req.user.tenantId, req.workspace._id) };
+  const persona = getStartupPersona(workspaceRole(req));
+  if (persona === "member") {
+    filter.memberIds = actorId(req);
+  }
+  const rows = await StartupTeam.find(filter).sort({ updatedAt: -1 }).lean();
+  return Promise.all(rows.map((r) => formatTeamRow(r)));
+}
+
+export async function createTeam(req) {
+  assertTeamLeader(req);
+  const body = req.body ?? {};
+  if (!body.name?.trim()) throw ApiError.badRequest("Team name is required");
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const memberIds = await resolveWorkspaceMemberIds(tenantId, workspaceId, body.memberIds ?? [], {
+    roles: ["member", "manager", "admin", "owner"],
+  });
+  const doc = await StartupTeam.create({
+    tenantId,
+    workspaceId,
+    name: body.name.trim(),
+    description: body.description ?? "",
+    memberIds,
+    projectIds: [],
+    createdBy: actorId(req),
+  });
+  return formatTeamRow(doc.toObject());
+}
+
+export async function updateTeam(req) {
+  assertTeamLeader(req);
+  const doc = await StartupTeam.findOne({
+    _id: oid(req.params.teamId),
+    ...s(req.user.tenantId, req.workspace._id),
+  });
+  if (!doc) throw ApiError.notFound("Team not found");
+  const body = req.body ?? {};
+  if (body.name !== undefined) doc.name = String(body.name).trim();
+  if (body.description !== undefined) doc.description = body.description ?? "";
+  if (body.memberIds !== undefined) {
+    doc.memberIds = await resolveWorkspaceMemberIds(
+      doc.tenantId,
+      doc.workspaceId,
+      body.memberIds,
+      { roles: ["member", "manager", "admin", "owner"] },
+    );
+  }
+  await doc.save();
+  return formatTeamRow(doc.toObject());
+}
+
+export async function deleteTeam(req) {
+  assertTeamLeader(req);
+  const doc = await StartupTeam.findOne({
+    _id: oid(req.params.teamId),
+    ...s(req.user.tenantId, req.workspace._id),
+  });
+  if (!doc) throw ApiError.notFound("Team not found");
+  await StartupProject.updateMany(
+    { teamId: doc._id },
+    { $unset: { teamId: "" } },
+  );
+  await doc.deleteOne();
+  return { deleted: true };
+}
+
+async function syncStartupProjectConversation({
+  tenantId,
+  workspaceId,
+  projectId,
+  projectTitle,
+  teamId,
+  memberIds,
+  actorUserId,
+}) {
+  const project = await StartupProject.findById(projectId).select(
+    "assignedDevelopers assignedProductManager clientUserId",
+  ).lean();
+
+  const participantSet = new Set([...memberIds.map(String), String(actorUserId)]);
+  if (project) {
+    for (const id of project.assignedDevelopers ?? []) participantSet.add(String(id));
+    if (project.assignedProductManager) participantSet.add(String(project.assignedProductManager));
+    if (project.clientUserId) participantSet.add(String(project.clientUserId));
+  }
+  const leaders = await UserWorkspaceAccess.find({
+    tenantId,
+    workspaceId,
+    workspaceRole: { $in: ["owner", "admin", "manager"] },
+  })
+    .select("userId")
+    .lean();
+  for (const row of leaders) participantSet.add(String(row.userId));
+
+  const participants = [...participantSet].map((id) => oid(id));
+  let existing = await Conversation.findOne({
+    tenantId,
+    workspaceId,
+    linkedStartupProjectId: projectId,
+  });
+
+  if (!existing) {
+    existing = await Conversation.findOne({
+      tenantId,
+      workspaceId,
+      channelKind: "project",
+      linkedStartupProjectId: null,
+    });
+  }
+
+  if (existing) {
+    existing.participants = participants;
+    existing.linkedStartupTeamId = teamId;
+    existing.linkedStartupProjectId = projectId;
+    existing.name = `${projectTitle} — Project`;
+    await existing.save();
+    return existing;
+  }
+
+  return Conversation.create({
+    tenantId,
+    workspaceId,
+    type: "group",
+    channelKind: "project",
+    name: `${projectTitle} — Project`,
+    linkedStartupProjectId: projectId,
+    linkedStartupTeamId: teamId,
+    participants,
+    createdBy: actorUserId,
+  });
+}
+
+/** Idempotent: open (or create) the project-scoped team chat for messaging. */
+export async function ensureProjectConversation(req) {
+  assertNotInvestor(req);
+  const projectId = oid(req.params.projectId);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  await assertStartupProjectAccess(req, projectId);
+
+  const project = await StartupProject.findOne({
+    _id: projectId,
+    ...s(tenantId, workspaceId),
+    archived: { $ne: true },
+  }).lean();
+  if (!project) throw ApiError.notFound("Project not found");
+
+  let teamMemberIds = [];
+  if (project.teamId) {
+    const team = await StartupTeam.findById(project.teamId).select("memberIds").lean();
+    teamMemberIds = team?.memberIds ?? [];
+  }
+
+  const conv = await syncStartupProjectConversation({
+    tenantId,
+    workspaceId,
+    projectId: project._id,
+    projectTitle: project.title,
+    teamId: project.teamId,
+    memberIds: teamMemberIds,
+    actorUserId: actorId(req),
+  });
+
+  const uid = String(actorId(req));
+  if (!conv.participants.some((id) => String(id) === uid)) {
+    conv.participants.push(actorId(req));
+    await conv.save();
+  }
+
+  return { conversation: conv.toJSON ? conv.toJSON() : formatLeanDoc(conv) };
+}
+
+export async function assignProjectToTeam(req) {
+  assertTeamLeader(req);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const scope = s(tenantId, workspaceId);
+  const teamId = oid(req.params.teamId);
+  const projectId = oid(req.body?.projectId);
+
+  const team = await StartupTeam.findOne({ _id: teamId, ...scope });
+  if (!team) throw ApiError.notFound("Team not found");
+
+  const project = await StartupProject.findOne({ _id: projectId, ...scope }).lean();
+  if (!project) throw ApiError.notFound("Project not found");
+
+  if (project.teamId && String(project.teamId) !== String(team._id)) {
+    await StartupTeam.updateOne(
+      { _id: project.teamId, ...scope },
+      { $pull: { projectIds: projectId } },
+    );
+  }
+
+  await StartupProject.updateOne({ _id: projectId, ...scope }, { $set: { teamId: team._id } });
+  await StartupTeam.updateOne({ _id: team._id, ...scope }, { $addToSet: { projectIds: projectId } });
+
+  await syncStartupProjectConversation({
+    tenantId,
+    workspaceId,
+    projectId,
+    projectTitle: project.title,
+    teamId: team._id,
+    memberIds: team.memberIds ?? [],
+    actorUserId: actorId(req),
+  });
+
+  if (team.memberIds?.length) {
+    await notifyUsers(
+      {
+        ...scope,
+        type: "project_assigned",
+        title: "Project assigned to your team",
+        body: project.title,
+        linkKind: "project",
+        linkId: projectId,
+      },
+      team.memberIds.map(String),
+    );
+  }
+
+  const [updatedTeam, updatedProject] = await Promise.all([
+    StartupTeam.findById(team._id).lean(),
+    StartupProject.findById(projectId).lean(),
+  ]);
+
+  return {
+    team: await formatTeamRow(updatedTeam),
+    project: formatLeanDoc(updatedProject),
+  };
+}
+
+/* ---------- project reports ---------- */
+
+export async function generateProjectReport(req) {
+  assertNotClient(req);
+  const { tenantId, workspaceId } = s(req.user.tenantId, req.workspace._id);
+  const projectId = oid(req.params.projectId);
+  await assertStartupProjectAccess(req, projectId);
+  const project = await StartupProject.findOne({ _id: projectId, ...s(tenantId, workspaceId) }).lean();
+  if (!project) throw ApiError.notFound("Project not found");
+
+  const [team, tasks, sprints, roadmap, kpis, bugs, activity] = await Promise.all([
+    project.teamId ? StartupTeam.findById(project.teamId).lean() : null,
+    StartupTask.find({ ...s(tenantId, workspaceId), projectId }).lean(),
+    StartupSprint.find({ ...s(tenantId, workspaceId), projectId }).lean(),
+    StartupRoadmap.find({ ...s(tenantId, workspaceId), projectId }).lean(),
+    StartupKPI.find({ ...s(tenantId, workspaceId), projectId }).lean(),
+    StartupBug.find({ ...s(tenantId, workspaceId), projectId }).lean(),
+    StartupActivityLog.find({ ...s(tenantId, workspaceId), projectId })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean(),
+  ]);
+
+  await syncProjectKpis(tenantId, workspaceId, projectId);
+  const freshKpis = await StartupKPI.find({ ...s(tenantId, workspaceId), projectId }).lean();
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    project: formatLeanDoc(project),
+    team: team ? await formatTeamRow(team) : null,
+    tasks: {
+      total: tasks.length,
+      done: tasks.filter((t) => t.status === "done").length,
+      items: tasks.map((t) => formatLeanDoc(t)),
+    },
+    sprints: {
+      total: sprints.length,
+      completed: sprints.filter((s) => s.sprintStatus === "completed").length,
+      items: sprints.map((s) => formatLeanDoc(s)),
+    },
+    roadmap: {
+      total: roadmap.length,
+      avgProgress: roadmap.length
+        ? Math.round(roadmap.reduce((sum, r) => sum + (r.progress || 0), 0) / roadmap.length)
+        : 0,
+      items: roadmap.map((r) => formatLeanDoc(r)),
+    },
+    kpis: freshKpis.map((k) => formatLeanDoc(k)),
+    bugs: {
+      total: bugs.length,
+      open: bugs.filter((b) => !["fixed", "closed"].includes(b.status)).length,
+      items: bugs.map((b) => formatLeanDoc(b)),
+    },
+    activity: activity.map((a) => formatLeanDoc(a)),
+  };
+
+  await notifyWorkspaceRoles(
+    {
+      ...s(tenantId, workspaceId),
+      type: "report_generated",
+      title: "Project report generated",
+      body: project.title,
+      linkKind: "project",
+      linkId: projectId,
+    },
+    ["owner", "admin", "manager"],
+  );
+
+  await recordStartupActivity({
+    ...s(tenantId, workspaceId),
+    projectId,
+    actorId: actorId(req),
+    type: "report_generated",
+    title: `Report generated: ${project.title}`,
+  });
+
+  return { report };
 }
 
 /* ---------- presence ---------- */

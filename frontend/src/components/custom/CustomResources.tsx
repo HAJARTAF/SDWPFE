@@ -6,13 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Panel } from "@/components/dashboard/widgets";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { useCustomProductivity } from "@/modules/custom/useCustomProductivity";
@@ -21,7 +15,7 @@ import type { WorkspaceContext } from "@/lib/workspaceAccess";
 import { customSectorWriteAllowed } from "@/modules/custom/customWriteAccess";
 
 const RESOURCE_TYPES = [
-  "design",
+  "creative",
   "development",
   "documentation",
   "client",
@@ -144,7 +138,11 @@ export function CustomResources({
             <div className="mt-6 space-y-4">
               <div className="space-y-1">
                 <Label>Title</Label>
-                <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="API docs" />
+                <Input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="API docs"
+                />
               </div>
               <div className="space-y-1">
                 <Label>URL</Label>

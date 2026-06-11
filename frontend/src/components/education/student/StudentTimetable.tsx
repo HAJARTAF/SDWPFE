@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { addDays, format, startOfWeek } from "date-fns";
 import { Clock, MapPin, User } from "lucide-react";
 import { Panel } from "@/components/dashboard/widgets";
@@ -64,18 +64,42 @@ function SessionBlock({
   );
 }
 
-export function StudentTimetable({ workspaceId }: { workspaceId?: string; sector?: string }) {
-  const { hub, isLoading, isOffline, isEmpty } = useStudentEducation(workspaceId);
+type TimetablePayload = NonNullable<
+  import("@/lib/api").StudentEducationHub["timetable"]
+>;
+
+export function StudentTimetable({
+  workspaceId,
+  timetableOverride,
+  loadingOverride,
+  isOfflineOverride,
+  isEmptyOverride,
+  header,
+}: {
+  workspaceId?: string;
+  sector?: string;
+  timetableOverride?: TimetablePayload | null;
+  loadingOverride?: boolean;
+  isOfflineOverride?: boolean;
+  isEmptyOverride?: boolean;
+  header?: ReactNode;
+}) {
+  const student = useStudentEducation(workspaceId);
+  const hub = student.hub;
+  const isLoading = loadingOverride ?? student.isLoading;
+  const isOffline = isOfflineOverride ?? student.isOffline;
+  const isEmpty = isEmptyOverride ?? student.isEmpty;
+  const timetable = timetableOverride ?? hub.timetable;
   const [view, setView] = useState<"week" | "day">("week");
   const [selected, setSelected] = useState<StudentTimetableSlot | null>(null);
   const [weekStart] = useState(() => startOfWeek(new Date(), { weekStartsOn: 1 }));
 
   const slots = useMemo(() => {
-    const primary = hub.timetable?.slots ?? [];
+    const primary = timetable?.slots ?? [];
     if (primary.length) return primary;
     const fallback = [
-      ...(hub.timetable?.todayClasses ?? []),
-      ...(hub.timetable?.upcomingSessions ?? []),
+      ...(timetable?.todayClasses ?? []),
+      ...(timetable?.upcomingSessions ?? []),
     ];
     const seen = new Set<string>();
     return fallback.filter((s) => {
@@ -83,11 +107,11 @@ export function StudentTimetable({ workspaceId }: { workspaceId?: string; sector
       seen.add(s.id);
       return true;
     });
-  }, [hub.timetable]);
-  const todayClasses = hub.timetable?.todayClasses ?? [];
-  const upcomingSessions = hub.timetable?.upcomingSessions ?? [];
-  const legend = hub.timetable?.legend ?? [];
-  const className = hub.timetable?.className ?? "Your class";
+  }, [timetable]);
+  const todayClasses = timetable?.todayClasses ?? [];
+  const upcomingSessions = timetable?.upcomingSessions ?? [];
+  const legend = timetable?.legend ?? [];
+  const className = timetable?.className ?? "Your class";
   const todayKey = todayDayKey();
   const gridScrollRef = useRef<HTMLDivElement>(null);
 
@@ -106,32 +130,41 @@ export function StudentTimetable({ workspaceId }: { workspaceId?: string; sector
     return <p className="animate-pulse text-sm text-muted-foreground">Loading timetable…</p>;
   }
 
+  const viewToggle = (
+    <div className="flex gap-1 rounded-lg border border-border p-1">
+      {(["week", "day"] as const).map((v) => (
+        <Button
+          key={v}
+          size="sm"
+          variant={view === v ? "default" : "ghost"}
+          onClick={() => setView(v)}
+        >
+          {v === "week" ? "Weekly" : "Today"}
+        </Button>
+      ))}
+    </div>
+  );
+
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Emploi du temps</h1>
-          <p className="text-sm text-muted-foreground">
-            Full weekly academic schedule · {className}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Courses, TD, TP, exercises, quizzes, exams, orals, workshops & events — from
-            administration, your professors, and department head
-          </p>
+      {header ?? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Emploi du temps</h1>
+            <p className="text-sm text-muted-foreground">
+              Full weekly academic schedule · {className}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Courses, TD, TP, exercises, quizzes, exams, orals, workshops & events — from
+              administration, your professors, and department head
+            </p>
+          </div>
+          {viewToggle}
         </div>
-        <div className="flex gap-1 rounded-lg border border-border p-1">
-          {(["week", "day"] as const).map((v) => (
-            <Button
-              key={v}
-              size="sm"
-              variant={view === v ? "default" : "ghost"}
-              onClick={() => setView(v)}
-            >
-              {v === "week" ? "Weekly" : "Today"}
-            </Button>
-          ))}
-        </div>
-      </div>
+      )}
+      {header ? (
+        <div className="flex flex-wrap items-center justify-end gap-3">{viewToggle}</div>
+      ) : null}
 
       {isOffline && <StudentEducationBanner variant="offline" />}
       {isEmpty && slots.length === 0 && !isOffline && <StudentEducationBanner variant="empty" />}
@@ -150,10 +183,10 @@ export function StudentTimetable({ workspaceId }: { workspaceId?: string; sector
         </div>
       )}
 
-      {(hub.timetable?.upcomingChanges?.length ?? 0) > 0 && (
+      {(timetable?.upcomingChanges?.length ?? 0) > 0 && (
         <Panel title="Timetable updates" subtitle="Recent changes from administration">
           <ul className="space-y-2">
-            {hub.timetable!.upcomingChanges!.map((n) => (
+            {timetable!.upcomingChanges!.map((n) => (
               <li key={n.id} className="text-sm">
                 <span className="font-medium">{n.title}</span>
                 {n.body ? <span className="text-muted-foreground"> — {n.body}</span> : null}

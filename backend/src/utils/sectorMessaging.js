@@ -3,6 +3,7 @@
  * channelKind values must match frontend messagingChannels.ts.
  */
 import { WORKSPACE_ROLES } from "./permissions.js";
+import { normalizeSector } from "./roles.js";
 
 const ALL = "*";
 
@@ -24,34 +25,14 @@ const SECTOR_MESSAGING = {
     ],
   },
 
-  design: {
-    [WORKSPACE_ROLES.OWNER]: ALL,
-    [WORKSPACE_ROLES.ADMIN]: ALL,
-    [WORKSPACE_ROLES.MANAGER]: ["general", "creative", "client", "team"],
-    [WORKSPACE_ROLES.MEMBER]: ["general", "creative", "team"],
-    [WORKSPACE_ROLES.TEACHER]: ["general", "creative", "team"],
-    [WORKSPACE_ROLES.STUDENT]: ["general", "creative"],
-    [WORKSPACE_ROLES.VIEWER]: ["general", "client"],
-  },
-
-  architecture: {
-    [WORKSPACE_ROLES.OWNER]: ALL,
-    [WORKSPACE_ROLES.ADMIN]: ALL,
-    [WORKSPACE_ROLES.MANAGER]: ["general", "architect_team", "architect_client", "project"],
-    [WORKSPACE_ROLES.MEMBER]: ["general", "architect_team", "project"],
-    [WORKSPACE_ROLES.TEACHER]: ["general", "architect_team", "project"],
-    [WORKSPACE_ROLES.STUDENT]: ["general"],
-    [WORKSPACE_ROLES.VIEWER]: ["general", "architect_client", "project"],
-  },
-
   startup: {
     [WORKSPACE_ROLES.OWNER]: ALL,
     [WORKSPACE_ROLES.ADMIN]: ALL,
-    [WORKSPACE_ROLES.MANAGER]: ["general", "team", "product"],
-    [WORKSPACE_ROLES.MEMBER]: ["general", "team", "product"],
-    [WORKSPACE_ROLES.TEACHER]: ["general", "product", "team"],
+    [WORKSPACE_ROLES.MANAGER]: ["general", "team", "project"],
+    [WORKSPACE_ROLES.MEMBER]: ["general", "team", "project"],
+    [WORKSPACE_ROLES.TEACHER]: ["general", "project", "team"],
     [WORKSPACE_ROLES.STUDENT]: ["general", "team"],
-    [WORKSPACE_ROLES.VIEWER]: ["general", "investors"],
+    [WORKSPACE_ROLES.VIEWER]: ["general", "project"],
   },
 
   hr: {
@@ -81,9 +62,6 @@ const READ_ONLY_CHANNELS = {
     [WORKSPACE_ROLES.STUDENT]: ["general"],
     [WORKSPACE_ROLES.VIEWER]: ["general"],
   },
-  architecture: {
-    [WORKSPACE_ROLES.STUDENT]: ["general"],
-  },
 };
 
 /**
@@ -92,7 +70,7 @@ const READ_ONLY_CHANNELS = {
  * @returns {string[] | null} null = all channel kinds allowed
  */
 export function getAllowedMessagingChannels(sector, workspaceRole) {
-  const resolved = sector === "engineering" || sector === "architecture" ? "custom" : sector;
+  const resolved = normalizeSector(sector);
   const table = SECTOR_MESSAGING[resolved] ?? SECTOR_MESSAGING.custom;
   const vis = table[workspaceRole];
   if (vis === ALL || (Array.isArray(vis) && vis.includes("*"))) return null;
@@ -120,7 +98,8 @@ export function canAccessMessagingChannel(sector, workspaceRole, channelKind) {
  */
 export function canWriteToMessagingChannel(sector, workspaceRole, channelKind) {
   if (!canAccessMessagingChannel(sector, workspaceRole, channelKind)) return false;
-  const readOnly = READ_ONLY_CHANNELS[sector]?.[workspaceRole];
+  const resolved = normalizeSector(sector);
+  const readOnly = READ_ONLY_CHANNELS[resolved]?.[workspaceRole];
   if (readOnly?.includes(channelKind)) return false;
   return true;
 }

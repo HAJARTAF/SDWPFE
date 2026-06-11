@@ -37,7 +37,7 @@ async function http(method, path, { body, token } = {}) {
       email,
       password,
       companyName: `Acme ${tag}`,
-      sector: "engineering",
+      sector: "custom",
     },
   });
   logStep("POST /api/auth/register", r.status, r.json);
@@ -51,7 +51,7 @@ async function http(method, path, { body, token } = {}) {
       email,
       password,
       companyName: `Other ${tag}`,
-      sector: "design",
+      sector: "custom",
     },
   });
   console.log(`[expect 409] POST /api/auth/register (dup email) -> ${r.status}`, r.json?.error?.message);
@@ -68,7 +68,7 @@ async function http(method, path, { body, token } = {}) {
 
   // --- Register with short password ---
   r = await http("POST", "/api/auth/register", {
-    body: { name: "n", email: `short_${tag}@acme.com`, password: "abc", companyName: "x", sector: "engineering" },
+    body: { name: "n", email: `short_${tag}@acme.com`, password: "abc", companyName: "x", sector: "custom" },
   });
   console.log(`[expect 400] POST /api/auth/register (short pwd) -> ${r.status}`, r.json?.error?.message);
 
@@ -97,7 +97,7 @@ async function http(method, path, { body, token } = {}) {
   logStep("GET /api/tenant/current", r.status, r.json);
 
   // --- /tenant/create as Admin (should 403) ---
-  r = await http("POST", "/api/tenant/create", { token, body: { companyName: "Nope", sector: "engineering" } });
+  r = await http("POST", "/api/tenant/create", { token, body: { companyName: "Nope", sector: "custom" } });
   console.log(`[expect 403] POST /api/tenant/create (admin) -> ${r.status}`, r.json?.error?.message);
 
   // --- /logout ---

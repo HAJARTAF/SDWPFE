@@ -4,7 +4,12 @@ import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { StartupPageHeader, StartupEmpty, StartupLoading, StartupStatCard } from "@/modules/startup/startupShared";
+import {
+  StartupPageHeader,
+  StartupEmpty,
+  StartupLoading,
+  StartupStatCard,
+} from "@/modules/startup/startupShared";
 import { useStartupProject } from "@/modules/startup/StartupProjectContext";
 import { StartupProjectMeta } from "./StartupProjectBar";
 

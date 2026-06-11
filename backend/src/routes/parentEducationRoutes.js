@@ -10,6 +10,8 @@ import {
   markParentNotificationRead,
   markAllParentNotificationsRead,
   listParentTeachers,
+  getParentTimetable,
+  ensureParentTeacherThread,
 } from "../controllers/parentEducationController.js";
 
 const router = Router({ mergeParams: true });
@@ -22,5 +24,7 @@ router.get("/notifications", asyncHandler(listParentNotifications));
 router.patch("/notifications/:id/read", asyncHandler(markParentNotificationRead));
 router.post("/notifications/read-all", asyncHandler(markAllParentNotificationsRead));
 router.get("/teachers", asyncHandler(listParentTeachers));
+router.get("/timetable", asyncHandler(getParentTimetable));
+router.post("/messages/teacher-thread", asyncHandler(ensureParentTeacherThread));
 
 export default router;

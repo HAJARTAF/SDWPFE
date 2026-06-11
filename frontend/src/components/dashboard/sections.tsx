@@ -68,6 +68,7 @@ import {
   StudentAttendance,
   StudentDocuments,
   StudentNotifications,
+  StudentMessages,
 } from "@/components/education/student";
 import {
   TeacherHome,
@@ -77,8 +78,8 @@ import {
   TeacherStudents,
   TeacherAttendance,
   TeacherAnnouncements,
-  TeacherAnalytics,
   TeacherDocuments,
+  TeacherPrivateMessages,
 } from "@/components/education/teacher";
 import { EducationRequestsPanel } from "@/components/education/shared/EducationRequestsPanel";
 import {
@@ -102,7 +103,8 @@ import {
 } from "@/components/education/admin";
 import {
   ParentHome,
-  ParentCalendar,
+  ParentTimetable,
+  ParentPrivateMessages,
   ParentAssignments,
   ParentExams,
   ParentGrades,
@@ -110,8 +112,8 @@ import {
   ParentAnnouncements,
   ParentNotifications,
 } from "@/components/education/parent";
-import { DesignSection } from "@/components/design";
 import { StartupSection } from "@/components/startup";
+import { WorkspaceRoadmap } from "@/components/roadmap/WorkspaceRoadmap";
 import { HRSection } from "@/components/hr/HRSection";
 import {
   CustomHome,
@@ -468,7 +470,7 @@ function BoardSection({
         />
         <EmptyState
           title="No tasks on this board"
-          description="This view has no saved tasks. Use your sector workspace (projects, custom board, or design kanban) to create real data in MongoDB."
+          description="This view has no saved tasks. Use your sector workspace (projects or custom board) to create real data in MongoDB."
         />
       </>
     );
@@ -1416,7 +1418,7 @@ function DocsSection({
 /* -------------------------------------------------------------------------- */
 
 function GradesSection({ config, item }: { config: SectorConfig; item: SidebarItem }) {
-  const grades = config.grades ?? [];
+  const grades = useMemo(() => config.grades ?? [], [config.grades]);
   const [search, setSearch] = useState("");
 
   const filtered = useMemo(() => {
@@ -1517,7 +1519,7 @@ function GradesSection({ config, item }: { config: SectorConfig; item: SidebarIt
 /* -------------------------------------------------------------------------- */
 
 function CommentsSection({ config, item }: { config: SectorConfig; item: SidebarItem }) {
-  const comments = config.studentComments ?? [];
+  const comments = useMemo(() => config.studentComments ?? [], [config.studentComments]);
   const [search, setSearch] = useState("");
 
   const filtered = useMemo(() => {
@@ -1801,6 +1803,7 @@ export function DashboardSection({
   workspaceContext,
   groupId,
   projectId,
+  conversationId,
   previewRole,
   navRole,
 }: {
@@ -1810,24 +1813,12 @@ export function DashboardSection({
   workspaceContext?: WorkspaceContext;
   groupId?: string;
   projectId?: string;
+  conversationId?: string;
   previewRole?: import("@/lib/api").WorkspaceRole;
   navRole?: import("@/lib/api").WorkspaceRole | "tenant-admin";
 }) {
   if (viewKey === "settings") {
     return <SettingsSection config={config} />;
-  }
-
-  if (config.id === "design") {
-    return (
-      <DesignSection
-        config={config}
-        viewKey={viewKey}
-        workspaceId={workspaceId}
-        workspaceContext={workspaceContext}
-        projectId={projectId}
-        previewRole={previewRole}
-      />
-    );
   }
 
   if (config.id === "startup") {
@@ -1838,6 +1829,7 @@ export function DashboardSection({
         workspaceId={workspaceId}
         workspaceContext={workspaceContext}
         projectId={projectId}
+        conversationId={conversationId}
         previewRole={previewRole}
       />
     );
@@ -1861,8 +1853,21 @@ export function DashboardSection({
     switch (viewKey) {
       case "overview":
         return (
-          <CustomHome workspaceId={workspaceId} sector={sector} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomHome
+            workspaceId={workspaceId}
+            sector={sector}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
+      case "roadmap":
+        return workspaceId ? (
+          <WorkspaceRoadmap
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            projectId={projectId}
+          />
+        ) : null;
       case "projects":
         return (
           <CustomProjects
@@ -1884,7 +1889,11 @@ export function DashboardSection({
         );
       case "tasks":
         return (
-          <CustomTasks workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomTasks
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "my-tasks":
         return (
@@ -1897,7 +1906,11 @@ export function DashboardSection({
         );
       case "calendar":
         return (
-          <CustomCalendar workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomCalendar
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "my-calendar":
         return (
@@ -1910,23 +1923,43 @@ export function DashboardSection({
         );
       case "daily-log":
         return (
-          <CustomDailyLog workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomDailyLog
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "team-activity":
         return (
-          <CustomTeamActivity workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomTeamActivity
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "member-calendars":
         return (
-          <CustomMemberCalendars workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomMemberCalendars
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "approvals":
         return (
-          <CustomApprovals workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomApprovals
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "resources":
         return (
-          <CustomResources workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomResources
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "project-detail":
         return (
@@ -1940,23 +1973,43 @@ export function DashboardSection({
         );
       case "team":
         return (
-          <CustomTeam workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomTeam
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "documents":
         return (
-          <CustomDocuments workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomDocuments
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "analytics":
         return (
-          <CustomAnalytics workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomAnalytics
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "notifications":
         return (
-          <CustomNotifications workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomNotifications
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "widgets":
         return (
-          <CustomWidgets workspaceId={workspaceId} workspaceContext={workspaceContext} previewRole={previewRole} />
+          <CustomWidgets
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            previewRole={previewRole}
+          />
         );
       case "messages":
         return (
@@ -1982,7 +2035,7 @@ export function DashboardSection({
     (workspaceContext?.workspaceRole === "owner" ||
       workspaceContext?.workspaceRole === "admin" ||
       workspaceContext?.workspaceRole === "manager" ||
-      workspaceContext?.workspaceRole === "tenant-admin");
+      navRole === "tenant-admin");
 
   const isTeacherEducation =
     config.id === "education" && workspaceContext?.workspaceRole === "teacher";
@@ -2015,13 +2068,7 @@ export function DashboardSection({
         return <AdminProfessors workspaceId={workspaceId} canManagePeople={isAdminEducation} />;
       case "parents":
         if (workspaceContext?.workspaceRole !== "manager") {
-          return (
-            <AdminHome
-              workspaceId={workspaceId}
-              sector={sector}
-              isDepartmentHead={workspaceContext?.workspaceRole === "manager"}
-            />
-          );
+          return <AdminHome workspaceId={workspaceId} sector={sector} isDepartmentHead={false} />;
         }
         return <AdminParents workspaceId={workspaceId} />;
       case "attendance":
@@ -2055,7 +2102,7 @@ export function DashboardSection({
       case "analytics":
         return <AdminAnalytics workspaceId={workspaceId} />;
       case "documents":
-        return <TeacherDocuments workspaceId={workspaceId} />;
+        return <TeacherDocuments workspaceId={workspaceId} isAdminEducation />;
       case "messages":
         if (workspaceContext?.workspaceRole === "manager") {
           return <AdminHome workspaceId={workspaceId} sector={sector} isDepartmentHead />;
@@ -2078,7 +2125,7 @@ export function DashboardSection({
       case "overview":
         return <ParentHome workspaceId={workspaceId} sector={sector} />;
       case "calendar":
-        return <ParentCalendar workspaceId={workspaceId} />;
+        return <ParentTimetable workspaceId={workspaceId} />;
       case "assignments":
         return <ParentAssignments workspaceId={workspaceId} />;
       case "exams":
@@ -2092,13 +2139,7 @@ export function DashboardSection({
       case "notifications":
         return <ParentNotifications workspaceId={workspaceId} sector={sector} />;
       case "messages":
-        return (
-          <MessagingSection
-            config={config}
-            workspaceId={workspaceId}
-            workspaceContext={workspaceContext}
-          />
-        );
+        return <ParentPrivateMessages workspaceId={workspaceId} />;
       default:
         break;
     }
@@ -2125,18 +2166,10 @@ export function DashboardSection({
         return <EducationRequestsPanel workspaceId={workspaceId} role="teacher" />;
       case "announcements":
         return <TeacherAnnouncements workspaceId={workspaceId} />;
-      case "analytics":
-        return <TeacherAnalytics workspaceId={workspaceId} />;
       case "documents":
         return <TeacherDocuments workspaceId={workspaceId} />;
       case "messages":
-        return (
-          <MessagingSection
-            config={config}
-            workspaceId={workspaceId}
-            workspaceContext={workspaceContext}
-          />
-        );
+        return <TeacherPrivateMessages workspaceId={workspaceId} />;
       default:
         break;
     }
@@ -2168,7 +2201,7 @@ export function DashboardSection({
         return <StudentNotifications workspaceId={workspaceId} sector={sector} />;
       case "messages":
         return (
-          <MessagingSection
+          <StudentMessages
             config={config}
             workspaceId={workspaceId}
             workspaceContext={workspaceContext}

@@ -36,7 +36,7 @@ const conversationSchema = new mongoose.Schema(
       required: true,
     },
     /**
-     * Sector / org channel within a workspace (project, teacher_parent, architect_client…).
+     * Sector / org channel within a workspace (project, teacher_parent, team…).
      * `general` = default workspace-wide thread (type `workspace`).
      */
     channelKind: {
@@ -61,17 +61,17 @@ const conversationSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
-    /** Architecture: project-scoped messaging thread. */
-    linkedProjectId: {
+    /** Startup sector: project-scoped discussion thread. */
+    linkedStartupProjectId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "ArchitectureProject",
+      ref: "StartupProject",
       default: null,
       index: true,
     },
-    /** Design sector: project-scoped discussion thread. */
-    linkedDesignProjectId: {
+    /** Startup sector: team-scoped private conversation. */
+    linkedStartupTeamId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "DesignProject",
+      ref: "StartupTeam",
       default: null,
       index: true,
     },
@@ -97,7 +97,7 @@ conversationSchema.index(
   }
 );
 
-// One named channel per workspace (project chat, teacher–parent, architect–client, …).
+// One generic named channel per workspace (non-startup project chat, teacher–parent, …).
 conversationSchema.index(
   { tenantId: 1, workspaceId: 1, channelKind: 1 },
   {
@@ -105,6 +105,19 @@ conversationSchema.index(
     partialFilterExpression: {
       workspaceId: { $exists: true, $ne: null },
       channelKind: { $nin: ["general", null] },
+      linkedStartupProjectId: null,
+      linkedStartupTeamId: null,
+    },
+  }
+);
+
+// Startup: one conversation per assigned project (team-scoped participants).
+conversationSchema.index(
+  { tenantId: 1, workspaceId: 1, linkedStartupProjectId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      linkedStartupProjectId: { $exists: true, $ne: null },
     },
   }
 );

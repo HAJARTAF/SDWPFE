@@ -56,6 +56,15 @@ export function useAdminEducation(workspaceId?: string) {
     [workspaceId, isOffline, refresh],
   );
 
+  const deleteGroup = useCallback(
+    async (groupId: string) => {
+      if (!workspaceId || isOffline) throw new ApiClientError("Sign in to save.", 400);
+      await api.adminEducation.deleteGroup(workspaceId, groupId);
+      await refresh();
+    },
+    [workspaceId, isOffline, refresh],
+  );
+
   return {
     hub,
     isOffline,
@@ -65,5 +74,6 @@ export function useAdminEducation(workspaceId?: string) {
     refresh,
     createGrade,
     createGroup,
+    deleteGroup,
   };
 }

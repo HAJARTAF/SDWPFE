@@ -50,7 +50,11 @@ export function HrRequests({ workspaceId }: { workspaceId: string }) {
         status,
         hrResponse:
           note ||
-          (status === "approved" ? "Approved." : status === "rejected" ? "Not approved." : "Under review."),
+          (status === "approved"
+            ? "Approved."
+            : status === "rejected"
+              ? "Not approved."
+              : "Under review."),
       });
       toast.success(status === "approved" ? "Request approved" : "Request updated");
       setResponses((prev) => {
@@ -87,8 +91,7 @@ export function HrRequests({ workspaceId }: { workspaceId: string }) {
                   <div>
                     <p className="font-medium">{r.title}</p>
                     <p className="text-xs text-muted-foreground">
-                      {r.employeeName} · {r.requestType} · {r.priority} ·{" "}
-                      {formatDate(r.createdAt)}
+                      {r.employeeName} · {r.requestType} · {r.priority} · {formatDate(r.createdAt)}
                     </p>
                   </div>
                   <span className="text-xs font-medium text-amber-700 dark:text-amber-400 capitalize">
@@ -166,7 +169,9 @@ export function HrRequests({ workspaceId }: { workspaceId: string }) {
                     {r.status}
                   </span>
                 </div>
-                {r.description ? <p className="mt-2 text-muted-foreground">{r.description}</p> : null}
+                {r.description ? (
+                  <p className="mt-2 text-muted-foreground">{r.description}</p>
+                ) : null}
                 {r.hrResponse ? (
                   <p className="mt-2 rounded-md bg-muted/40 p-2 text-xs">
                     <span className="font-medium">HR: </span>

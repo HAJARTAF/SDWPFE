@@ -28,14 +28,14 @@ export function HrAnalytics({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="space-y-6">
-      <HrPageHeader title="HR analytics" description="Aggregated metrics from live workspace data." />
+      <HrPageHeader
+        title="HR analytics"
+        description="Aggregated metrics from live workspace data."
+      />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <HrStatCard label="Open positions" value={data.openPositions} />
         <HrStatCard label="Avg performance" value={data.avgPerformance} />
-        <HrStatCard
-          label="Payroll periods"
-          value={data.payrollTrend.length}
-        />
+        <HrStatCard label="Payroll periods" value={data.payrollTrend.length} />
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Attendance (30d)">

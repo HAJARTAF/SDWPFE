@@ -24,6 +24,7 @@ const startupSprintSchema = new mongoose.Schema(
       enum: ["planned", "active", "completed", "cancelled"],
       default: "planned",
     },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     tasks: [{ type: mongoose.Schema.Types.ObjectId, ref: "StartupTask" }],
     velocity: { type: Number, min: 0, default: 0 },
     burndownData: [burndownPointSchema],

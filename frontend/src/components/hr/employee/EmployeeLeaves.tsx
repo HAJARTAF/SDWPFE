@@ -53,8 +53,18 @@ export function EmployeeLeaves({ workspaceId }: { workspaceId: string }) {
             <option value="emergency">Emergency</option>
             <option value="remote_work">Remote work</option>
           </select>
-          <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
-          <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
+          <Input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            required
+          />
+          <Input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            required
+          />
           <Input
             className="sm:col-span-2"
             placeholder="Reason"

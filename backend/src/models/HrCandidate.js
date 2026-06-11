@@ -15,6 +15,7 @@ const hrCandidateSchema = new mongoose.Schema(
       default: "applied",
     },
     notes: { type: String, default: "", maxlength: 8000 },
+    coverLetter: { type: String, default: "", maxlength: 8000 },
     interviewAt: { type: Date },
     resumeUrl: { type: String, default: "" },
   },

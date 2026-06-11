@@ -75,7 +75,13 @@ export function CustomCreateProjectSheet({
   }
 
   return (
-    <Sheet open={open} onOpenChange={(o) => { setOpen(o); if (!o) reset(); }}>
+    <Sheet
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o) reset();
+      }}
+    >
       <SheetTrigger asChild>
         <Button
           size="sm"

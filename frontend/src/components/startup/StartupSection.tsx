@@ -3,15 +3,14 @@ import type { WorkspaceContext } from "@/lib/workspaceAccess";
 import type { WorkspaceRole } from "@/lib/api";
 import { getStartupPersona } from "@/modules/startup/startupRoles";
 import { useStartupHub } from "@/modules/startup/useStartupHub";
-import { StartupProjectProvider } from "@/modules/startup/StartupProjectContext";
+import { StartupProjectProvider, useStartupProject } from "@/modules/startup/StartupProjectContext";
 import { StartupLoading, StartupEmpty } from "@/modules/startup/startupShared";
 import { MessagingSection } from "@/components/dashboard/messaging";
 import { SectorPlaceholder } from "@/components/dashboard/SectorPlaceholder";
 import { StartupDashboard } from "./StartupDashboard";
 import { StartupDeveloperDashboard } from "./StartupDeveloperDashboard";
 import { StartupProjects } from "./StartupProjects";
-import { StartupRoadmap } from "./StartupRoadmap";
-import { StartupSprintBoard } from "./StartupSprintBoard";
+import { WorkspaceRoadmap } from "@/components/roadmap/WorkspaceRoadmap";
 import { StartupTasks } from "./StartupTasks";
 import { StartupBugs } from "./StartupBugs";
 import { StartupDeployments } from "./StartupDeployments";
@@ -20,10 +19,8 @@ import { StartupKpis } from "./StartupKpis";
 import { StartupReports } from "./StartupReports";
 import { StartupNotifications } from "./StartupNotifications";
 import { StartupTeam } from "./StartupTeam";
-import { StartupFunding } from "./StartupFunding";
 import { StartupWorkflow } from "./StartupWorkflow";
 import { StartupDocs } from "./StartupDocs";
-import { StartupAnalyticsView } from "./StartupAnalytics";
 import { StartupInvestorOverview } from "./StartupInvestorOverview";
 import { StartupProjectBar } from "./StartupProjectBar";
 
@@ -37,7 +34,6 @@ function resolveRole(
 
 const PROJECT_LINKED_VIEWS = new Set([
   "tasks",
-  "sprints",
   "bugs",
   "deployments",
   "roadmap",
@@ -52,39 +48,49 @@ const PROJECT_LINKED_VIEWS = new Set([
 function StartupWorkspaceViews({
   viewKey,
   workspaceId,
+  workspaceContext,
   persona,
   hub,
   sector,
-  onHubRefresh,
+  projectId,
 }: {
   viewKey: string;
   workspaceId: string;
+  workspaceContext?: WorkspaceContext;
   persona: ReturnType<typeof getStartupPersona>;
   hub: NonNullable<ReturnType<typeof useStartupHub>["hub"]>;
   sector: string;
-  onHubRefresh?: () => Promise<void>;
+  projectId?: string;
 }) {
-  const readOnlyRoadmap = persona === "investor";
-  const showProjectBar = PROJECT_LINKED_VIEWS.has(viewKey);
+  const { activeProjectId } = useStartupProject();
+  const readOnlyRoadmap = persona === "client";
+  const canManage = persona === "admin_tenant" || persona === "team_leader";
+  const resolvedViewKey = viewKey === "sprints" ? "tasks" : viewKey;
+  const showProjectBar = PROJECT_LINKED_VIEWS.has(resolvedViewKey);
+  const effectiveProjectId = projectId ?? activeProjectId;
 
   const content = (() => {
-    switch (viewKey) {
+    switch (resolvedViewKey) {
       case "overview":
-        if (persona === "investor") {
+        if (persona === "client") {
           return <StartupInvestorOverview hub={hub} />;
         }
-        if (persona === "developer") {
-          return (
-            <StartupDeveloperDashboard hub={hub} workspaceId={workspaceId} sector={sector} />
-          );
+        if (persona === "member") {
+          return <StartupDeveloperDashboard hub={hub} workspaceId={workspaceId} sector={sector} />;
         }
-        return (
-          <StartupDashboard hub={hub} workspaceId={workspaceId} sector={sector} />
-        );
+        return <StartupDashboard hub={hub} workspaceId={workspaceId} sector={sector} />;
       case "roadmap":
       case "milestones":
         return (
-          <StartupRoadmap workspaceId={workspaceId} readOnly={readOnlyRoadmap} />
+          <WorkspaceRoadmap
+            workspaceId={workspaceId}
+            workspaceContext={workspaceContext}
+            projectId={effectiveProjectId}
+            readOnly={readOnlyRoadmap}
+            startupPersona={persona}
+            requireProjectLink
+            sector={sector}
+          />
         );
       case "projects":
       case "product":
@@ -92,83 +98,53 @@ function StartupWorkspaceViews({
           <StartupProjects
             workspaceId={workspaceId}
             persona={persona}
-            readOnly={persona === "investor" || persona === "developer"}
+            readOnly={persona === "client" || persona === "member"}
           />
         );
       case "team":
-        return <StartupTeam hub={hub} workspaceId={workspaceId} />;
+        return <StartupTeam hub={hub} workspaceId={workspaceId} canManage={canManage} />;
       case "meetings":
       case "calendar":
         return <StartupMeetings workspaceId={workspaceId} />;
-      case "funding":
-      case "investors":
-        return (
-          <StartupFunding
-            hub={hub}
-            workspaceId={workspaceId}
-            persona={persona}
-            onHubRefresh={onHubRefresh}
-          />
-        );
       case "kpi":
-        return (
-          <StartupKpis
-            workspaceId={workspaceId}
-            readOnly={persona === "investor"}
-          />
-        );
+        return <StartupKpis workspaceId={workspaceId} readOnly={persona === "client"} />;
       case "reports":
-        return (
-          <StartupReports
-            workspaceId={workspaceId}
-            canGenerate={persona === "founder" || persona === "product_manager"}
-          />
-        );
+        return <StartupReports workspaceId={workspaceId} canGenerate={canManage} />;
       case "deployments":
       case "releases":
         return (
           <StartupDeployments
             workspaceId={workspaceId}
-            canCreate={
-              persona === "founder" || persona === "product_manager" || persona === "developer"
-            }
+            canCreate={canManage || persona === "member"}
           />
         );
-      case "analytics":
-        return <StartupAnalyticsView workspaceId={workspaceId} />;
       case "notifications":
-        return <StartupNotifications workspaceId={workspaceId} />;
-      case "sprints":
-        return <StartupSprintBoard workspaceId={workspaceId} />;
+        return <StartupNotifications workspaceId={workspaceId} sector={sector} />;
       case "tasks":
         return <StartupTasks workspaceId={workspaceId} persona={persona} />;
       case "bugs":
-        if (persona === "investor") {
+        if (persona === "client") {
           return <StartupEmpty message="This view is not available for your role." />;
         }
         return <StartupBugs workspaceId={workspaceId} />;
       case "specs":
-        return (
-          <StartupDocs workspaceId={workspaceId} docType="product" />
-        );
+        return <StartupDocs workspaceId={workspaceId} docType="product" />;
       case "docs":
         return <StartupDocs workspaceId={workspaceId} docType="technical" />;
       case "workflow":
         return (
           <StartupWorkflow
             workspaceId={workspaceId}
-            mode={persona === "developer" ? "developer" : "pm"}
+            mode={persona === "member" ? "developer" : "pm"}
           />
         );
       case "daily-log":
-        return (
-          <StartupWorkflow workspaceId={workspaceId} mode="developer" />
-        );
+        return <StartupWorkflow workspaceId={workspaceId} mode="developer" />;
       default:
         return (
           <SectorPlaceholder
             title="Coming soon"
-            description={`The "${viewKey}" view is not configured for startup workspaces.`}
+            description={`The "${resolvedViewKey}" view is not configured for startup workspaces.`}
           />
         );
     }
@@ -176,7 +152,9 @@ function StartupWorkspaceViews({
 
   return (
     <div className="space-y-6">
-      {showProjectBar ? <StartupProjectBar showQuickLinks={viewKey !== "projects" && viewKey !== "product"} /> : null}
+      {showProjectBar ? (
+        <StartupProjectBar showQuickLinks={resolvedViewKey !== "projects" && resolvedViewKey !== "product"} />
+      ) : null}
       {content}
     </div>
   );
@@ -188,6 +166,7 @@ export function StartupSection({
   workspaceId,
   workspaceContext,
   projectId,
+  conversationId,
   previewRole,
 }: {
   config: SectorConfig;
@@ -195,20 +174,33 @@ export function StartupSection({
   workspaceId?: string;
   workspaceContext?: WorkspaceContext;
   projectId?: string;
+  conversationId?: string;
   previewRole?: WorkspaceRole;
 }) {
   const sector = config.id;
   const role = resolveRole(workspaceContext, previewRole);
   const persona = getStartupPersona(role);
-  const { hub, loading, error, refresh } = useStartupHub(workspaceId);
+  const { hub, loading, error } = useStartupHub(workspaceId);
 
   if (viewKey === "messages") {
+    if (!workspaceId) {
+      return (
+        <SectorPlaceholder
+          title="Select a workspace"
+          description="Open a startup workspace to use messaging."
+        />
+      );
+    }
     return (
-      <MessagingSection
-        config={config}
-        workspaceId={workspaceId}
-        workspaceContext={workspaceContext}
-      />
+      <StartupProjectProvider workspaceId={workspaceId} sector={sector} projectId={projectId}>
+        <MessagingSection
+          config={config}
+          workspaceId={workspaceId}
+          workspaceContext={workspaceContext}
+          initialConversationId={conversationId}
+          initialProjectId={projectId}
+        />
+      </StartupProjectProvider>
     );
   }
 
@@ -216,7 +208,7 @@ export function StartupSection({
     return (
       <SectorPlaceholder
         title="Select a workspace"
-        description="Open a startup workspace to use projects, sprints, and team presence."
+        description="Open a startup workspace to use projects, tasks, and team presence."
       />
     );
   }
@@ -232,10 +224,11 @@ export function StartupSection({
       <StartupWorkspaceViews
         viewKey={viewKey}
         workspaceId={workspaceId}
+        workspaceContext={workspaceContext}
         persona={persona}
         hub={hub}
         sector={sector}
-        onHubRefresh={refresh}
+        projectId={projectId}
       />
     </StartupProjectProvider>
   );

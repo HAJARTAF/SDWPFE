@@ -1,13 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  addMonths,
-  endOfMonth,
-  format,
-  isSameDay,
-  startOfMonth,
-  subMonths,
-} from "date-fns";
+import { addMonths, endOfMonth, format, isSameDay, startOfMonth, subMonths } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Calendar } from "@/components/ui/calendar";
 import { Button } from "@/components/ui/button";
@@ -115,18 +108,12 @@ export function CustomMemberCalendars({
   });
 
   const member = hub.members.find((m) => m.userId === userId);
-  const events = calQuery.data?.events ?? [];
-  const logs = calQuery.data?.logs ?? [];
+  const events = useMemo(() => calQuery.data?.events ?? [], [calQuery.data?.events]);
+  const logs = useMemo(() => calQuery.data?.logs ?? [], [calQuery.data?.logs]);
   const summary = calQuery.data?.summary;
 
-  const logDates = useMemo(
-    () => logs.map((l) => new Date(l.logDate)),
-    [logs],
-  );
-  const eventDates = useMemo(
-    () => events.map((e) => new Date(e.startAt)),
-    [events],
-  );
+  const logDates = useMemo(() => logs.map((l) => new Date(l.logDate)), [logs]);
+  const eventDates = useMemo(() => events.map((e) => new Date(e.startAt)), [events]);
 
   const selectedLogs = useMemo(
     () => logs.filter((l) => isSameDay(new Date(l.logDate), selected)),
@@ -286,14 +273,12 @@ export function CustomMemberCalendars({
                   )}
                 </Panel>
 
-                <Panel
-                  title="All daily logs this month"
-                  subtitle={`${logs.length} entries`}
-                >
+                <Panel title="All daily logs this month" subtitle={`${logs.length} entries`}>
                   {logs.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
-                      No daily logs for {member?.name ?? "this member"} in {format(month, "MMMM yyyy")}.
-                      Try another month or confirm they submitted logs from Daily work log.
+                      No daily logs for {member?.name ?? "this member"} in{" "}
+                      {format(month, "MMMM yyyy")}. Try another month or confirm they submitted logs
+                      from Daily work log.
                     </p>
                   ) : (
                     <ul className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
@@ -331,7 +316,9 @@ export function CustomMemberCalendars({
           )}
         </>
       ) : (
-        <p className="text-sm text-muted-foreground">Select a team member to view their calendar.</p>
+        <p className="text-sm text-muted-foreground">
+          Select a team member to view their calendar.
+        </p>
       )}
     </div>
   );

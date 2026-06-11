@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 
-export type SectorId = "education" | "design" | "startup" | "hr" | "custom";
+export type SectorId = "education" | "startup" | "hr" | "custom";
 
 export type SidebarItem = {
   key: string;
@@ -12,7 +12,8 @@ export type StatWidget = {
   id: string;
   label: string;
   value: string;
-  trend: number; // % vs last period; negative = down
+  /** % vs last period; negative = down. Omit when no comparison data exists. */
+  trend?: number;
   hint: string;
   icon: LucideIcon;
 };

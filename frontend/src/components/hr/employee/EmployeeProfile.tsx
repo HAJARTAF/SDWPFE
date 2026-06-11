@@ -57,7 +57,11 @@ export function EmployeeProfile({ workspaceId }: { workspaceId: string }) {
         </p>
         <form onSubmit={save} className="grid gap-3 max-w-md">
           <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone" />
-          <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Address" />
+          <Input
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="Address"
+          />
           <Button type="submit" disabled={saving}>
             Save
           </Button>

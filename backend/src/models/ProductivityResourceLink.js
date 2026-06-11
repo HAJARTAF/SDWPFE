@@ -10,7 +10,7 @@ const productivityResourceLinkSchema = new mongoose.Schema(
     type: {
       type: String,
       enum: [
-        "design",
+        "creative",
         "development",
         "documentation",
         "client",

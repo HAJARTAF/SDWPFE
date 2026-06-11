@@ -249,7 +249,7 @@ export function CustomCreateTaskSheet({
               id="ct-labels"
               value={form.labels}
               onChange={(e) => setForm((f) => ({ ...f, labels: e.target.value }))}
-              placeholder="Design, Urgent, Client (comma-separated)"
+              placeholder="Urgent, Client, Review (comma-separated)"
             />
           </div>
           {members.length > 0 ? (
@@ -257,10 +257,7 @@ export function CustomCreateTaskSheet({
               <Label>Assignees</Label>
               <div className="max-h-36 space-y-2 overflow-y-auto rounded-md border border-border p-2">
                 {members.map((m) => (
-                  <label
-                    key={m.user.id}
-                    className="flex cursor-pointer items-center gap-2 text-sm"
-                  >
+                  <label key={m.user.id} className="flex cursor-pointer items-center gap-2 text-sm">
                     <input
                       type="checkbox"
                       checked={form.assigneeIds.includes(m.user.id)}

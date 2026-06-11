@@ -15,6 +15,13 @@ const educationAnnouncementSchema = new mongoose.Schema(
       },
     ],
     pinned: { type: Boolean, default: false },
+    status: {
+      type: String,
+      enum: ["published", "archived", "draft"],
+      default: "published",
+      index: true,
+    },
+    archivedAt: { type: Date, default: null },
     audience: {
       type: String,
       enum: ["all", "teachers", "parents", "students", "grade", "group"],
@@ -37,6 +44,7 @@ const educationAnnouncementSchema = new mongoose.Schema(
 );
 
 educationAnnouncementSchema.index({ workspaceId: 1, createdAt: -1 });
+educationAnnouncementSchema.index({ workspaceId: 1, status: 1, createdAt: -1 });
 
 educationAnnouncementSchema.set("toJSON", {
   virtuals: true,

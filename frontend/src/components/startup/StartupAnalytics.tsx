@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type StartupAnalytics as StartupAnalyticsData } from "@/lib/api";
 import { Panel } from "@/components/dashboard/widgets";
-import { StartupPageHeader, StartupEmpty, StartupLoading, StartupStatCard } from "@/modules/startup/startupShared";
+import {
+  StartupPageHeader,
+  StartupEmpty,
+  StartupLoading,
+  StartupStatCard,
+} from "@/modules/startup/startupShared";
 
 export function StartupAnalyticsView({ workspaceId }: { workspaceId: string }) {
   const [analytics, setAnalytics] = useState<StartupAnalyticsData | null>(null);

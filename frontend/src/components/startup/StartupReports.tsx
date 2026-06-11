@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type StartupDocument } from "@/lib/api";
+import { api, ApiClientError, type StartupProject, type StartupProjectReport } from "@/lib/api";
 import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
 import { StartupPageHeader, StartupEmpty, StartupLoading } from "@/modules/startup/startupShared";
+import { useStartupProject } from "@/modules/startup/StartupProjectContext";
+import { downloadProjectReportPdf } from "@/modules/startup/projectReportPdf";
+import { notify } from "@/lib/feedback";
 
 export function StartupReports({
   workspaceId,
@@ -11,69 +14,117 @@ export function StartupReports({
   workspaceId: string;
   canGenerate?: boolean;
 }) {
-  const [documents, setDocuments] = useState<StartupDocument[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { activeProjectId, projects } = useStartupProject();
+  const [projectId, setProjectId] = useState(activeProjectId ?? "");
+  const [report, setReport] = useState<StartupProjectReport | null>(null);
+  const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (activeProjectId && !projectId) setProjectId(activeProjectId);
+  }, [activeProjectId, projectId]);
+
+  const loadProjects = useCallback(async () => {
+    if (projects.length) return;
     try {
-      const res = await api.startup.listDocuments(workspaceId);
-      setDocuments(
-        res.documents.filter(
-          (d) => d.docType === "investor" || d.docType === "pitch" || d.investorVisible,
-        ),
-      );
-    } finally {
-      setLoading(false);
+      await api.startup.listProjects(workspaceId);
+    } catch {
+      /* context may already have projects */
     }
-  }, [workspaceId]);
+  }, [workspaceId, projects.length]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void loadProjects();
+  }, [loadProjects]);
 
   async function generate() {
+    if (!projectId) {
+      notify.error("Select a project first");
+      return;
+    }
     setGenerating(true);
+    setLoading(true);
     try {
-      await api.startup.generateInvestorReport(workspaceId);
-      load();
+      const res = await api.startup.generateProjectReport(workspaceId, projectId);
+      setReport(res.report);
+      notify.success("Project report generated");
+    } catch (e) {
+      notify.error(e instanceof ApiClientError ? e.message : "Could not generate report");
     } finally {
       setGenerating(false);
+      setLoading(false);
     }
   }
 
-  if (loading) return <StartupLoading />;
+  if (loading && !report) return <StartupLoading />;
+
+  const projectList: StartupProject[] = projects;
 
   return (
     <div className="space-y-6">
       <StartupPageHeader
-        eyebrow="Investors"
-        title="Reports"
-        description="Progress reports and investor-facing documents."
+        eyebrow="Delivery"
+        title="Project reports"
+        description="Generate per-project reports with team, tasks, sprints, roadmap, KPIs, and bugs."
       />
-      {canGenerate ? (
-        <Button onClick={generate} disabled={generating}>
-          {generating ? "Generating…" : "Generate investor report"}
-        </Button>
-      ) : null}
-      {documents.length === 0 ? (
-        <StartupEmpty message="No investor reports yet." />
+
+      <Panel title="Select project">
+        <div className="flex flex-wrap gap-2 items-end">
+          <select
+            className="h-9 rounded-md border px-2 text-sm min-w-[200px]"
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+          >
+            <option value="">Choose project…</option>
+            {projectList.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+          </select>
+          {canGenerate ? (
+            <Button onClick={() => void generate()} disabled={generating || !projectId}>
+              {generating ? "Generating…" : "Generate report"}
+            </Button>
+          ) : null}
+        </div>
+      </Panel>
+
+      {!report ? (
+        <StartupEmpty message="Select a project and generate a report." />
       ) : (
-        <ul className="space-y-3">
-          {documents.map((d) => (
-            <Panel key={d.id}>
-              <h3 className="font-semibold">{d.title}</h3>
-              <p className="text-xs text-muted-foreground mt-1">{d.docType}</p>
-              {d.content ? (
-                <pre className="mt-3 max-h-48 overflow-auto rounded bg-muted/50 p-3 text-xs whitespace-pre-wrap">
-                  {d.content.slice(0, 1200)}
-                  {d.content.length > 1200 ? "…" : ""}
-                </pre>
-              ) : null}
-            </Panel>
-          ))}
-        </ul>
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => downloadProjectReportPdf(report)}>
+              Export PDF
+            </Button>
+          </div>
+          <Panel title={report.project.title}>
+            <p className="text-sm text-muted-foreground">
+              {report.team?.name ? `Team: ${report.team.name} · ` : ""}
+              Tasks {report.tasks.done}/{report.tasks.total} · Sprints {report.sprints.completed}/
+              {report.sprints.total} · Roadmap {report.roadmap.avgProgress}%
+            </p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div>
+                <p className="text-xs font-medium text-muted-foreground">KPIs</p>
+                <ul className="text-sm mt-1 space-y-1">
+                  {report.kpis.map((k) => (
+                    <li key={k.id}>
+                      {k.metricName}: {k.metricValue}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-muted-foreground">Bugs</p>
+                <p className="text-sm mt-1">
+                  {report.bugs.open} open / {report.bugs.total} total
+                </p>
+              </div>
+            </div>
+          </Panel>
+        </div>
       )}
     </div>
   );

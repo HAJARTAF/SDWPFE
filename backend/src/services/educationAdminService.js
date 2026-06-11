@@ -19,8 +19,10 @@ import { getSectorDashboardVisibility } from "../utils/sectorDashboard.js";
 import { getDefaultResponsibilities } from "../utils/responsibilities.js";
 import { DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE, WORKSPACE_ROLES } from "../utils/permissions.js";
 import { Tenant } from "../models/Tenant.js";
+import { slotMatchesTeacherStrict } from "../utils/timetableTeacherMatch.js";
 
 const GROUP_TYPES = new Set(["group", "class"]);
+const DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 export async function getDescendantWorkspaceIds(rootWorkspaceId, tenantId) {
   const ids = [rootWorkspaceId];
@@ -271,8 +273,31 @@ export async function getGroupDashboard(tenantId, groupWorkspaceId) {
   const teachers = await listMembersInWorkspaces(tenantId, [groupWorkspaceId], "teacher");
   const scope = { tenantId, workspaceId: group._id };
 
+  const studentOids = students.map((s) =>
+    s.userId instanceof mongoose.Types.ObjectId ? s.userId : new mongoose.Types.ObjectId(s.userId),
+  );
+  const attendanceWorkspaceIds = [
+    ...new Set([
+      group._id,
+      ...students.map((s) =>
+        s.workspaceId instanceof mongoose.Types.ObjectId
+          ? s.workspaceId
+          : new mongoose.Types.ObjectId(s.workspaceId),
+      ),
+    ]),
+  ];
+
   const [records, exams, assignments, grades, events] = await Promise.all([
-    AttendanceRecord.find(scope).sort({ date: -1 }).limit(100).lean(),
+    studentOids.length
+      ? AttendanceRecord.find({
+          tenantId,
+          studentId: { $in: studentOids },
+          workspaceId: { $in: attendanceWorkspaceIds },
+        })
+          .sort({ date: -1 })
+          .limit(200)
+          .lean()
+      : Promise.resolve([]),
     ClassExam.find(scope).sort({ scheduledAt: 1 }).lean(),
     ClassAssignment.find(scope).sort({ deadline: 1 }).lean(),
     EducationGrade.find({ ...scope, studentId: { $in: students.map((s) => s.userId) } }).lean(),
@@ -338,7 +363,18 @@ export async function getGroupDashboard(tenantId, groupWorkspaceId) {
     },
     students: studentsEnriched,
     teachers,
-    attendance: { records, summary: summarizeAttendance(records) },
+    attendance: {
+      records: records.map((r) => ({
+        ...r,
+        id: String(r._id),
+        studentId: String(r.studentId),
+        studentName:
+          students.find((s) => String(s.userId) === String(r.studentId))?.name ?? "Student",
+        justified: r.status === "excused",
+        displayStatus: attendanceDisplayStatus(r.status),
+      })),
+      summary: summarizeAttendance(records),
+    },
     exams: exams.map((e) => ({ ...e, id: String(e._id) })),
     assignments: assignmentStats,
     events: events.map((e) => ({ ...e, id: String(e._id) })),
@@ -346,15 +382,39 @@ export async function getGroupDashboard(tenantId, groupWorkspaceId) {
   };
 }
 
+function attendanceDisplayStatus(status) {
+  if (status === "excused") return "justified";
+  if (status === "present") return "present";
+  if (status === "absent") return "absent";
+  if (status === "late") return "late";
+  return status ?? "";
+}
+
 function summarizeAttendance(records) {
-  const present = records.filter((r) => r.status === "present" || r.status === "excused").length;
+  const present = records.filter((r) => r.status === "present").length;
+  const justified = records.filter((r) => r.status === "excused").length;
   const absences = records.filter((r) => r.status === "absent").length;
   const late = records.filter((r) => r.status === "late").length;
+  const countedPresent = present + justified;
   return {
-    rate: records.length ? Math.round((present / records.length) * 1000) / 10 : 0,
+    rate: records.length ? Math.round((countedPresent / records.length) * 1000) / 10 : 0,
+    present,
+    justified,
     absences,
     late,
   };
+}
+
+function summarizeAttendanceCells(cells) {
+  const summary = { present: 0, absent: 0, late: 0, justified: 0 };
+  for (const cell of cells) {
+    if (!cell?.status) continue;
+    if (cell.status === "present") summary.present += 1;
+    else if (cell.status === "absent") summary.absent += 1;
+    else if (cell.status === "late") summary.late += 1;
+    else if (cell.status === "excused") summary.justified += 1;
+  }
+  return summary;
 }
 
 function startOfWeekMonday(d) {
@@ -384,7 +444,16 @@ export async function getAttendanceGradeTree(tenantId, rootWorkspaceId) {
   };
 }
 
-const WEEKDAY_ABBR = ["mon", "tue", "wed", "thu", "fri"];
+const WEEKDAY_ABBR = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+function buildSessionId(groupWorkspaceId, slot, scheduleIndex, startTime) {
+  const day = String(slot.day ?? "mon");
+  return `${groupWorkspaceId}-schedule-${day}-${scheduleIndex}-${startTime}`;
+}
+
+function legacySessionKey(dayKey, startTime, course) {
+  return `${dayKey}|${String(startTime ?? "--").slice(0, 5)}|${normalizeCourseName(course)}`;
+}
 
 function normalizeCourseName(name) {
   return String(name ?? "")
@@ -412,25 +481,43 @@ export async function getGroupWeeklyAttendance(tenantId, groupWorkspaceId, weekS
   const weekEnd = new Date(weekStart);
   weekEnd.setDate(weekEnd.getDate() + 7);
 
-  const [students, records, group] = await Promise.all([
-    listMembersInWorkspaces(tenantId, [groupWorkspaceId], "student"),
-    AttendanceRecord.find({
-      tenantId,
-      workspaceId: groupWorkspaceId,
-      date: { $gte: weekStart, $lt: weekEnd },
-    }).lean(),
+  const students = await listMembersInWorkspaces(tenantId, [groupWorkspaceId], "student");
+  const studentOids = students.map((s) =>
+    s.userId instanceof mongoose.Types.ObjectId ? s.userId : new mongoose.Types.ObjectId(s.userId),
+  );
+  const attendanceWorkspaceIds = [
+    ...new Set([
+      new mongoose.Types.ObjectId(groupWorkspaceId),
+      ...students.map((s) =>
+        s.workspaceId instanceof mongoose.Types.ObjectId
+          ? s.workspaceId
+          : new mongoose.Types.ObjectId(s.workspaceId),
+      ),
+    ]),
+  ];
+
+  const [records, group] = await Promise.all([
+    studentOids.length
+      ? AttendanceRecord.find({
+          tenantId,
+          studentId: { $in: studentOids },
+          workspaceId: { $in: attendanceWorkspaceIds },
+          date: { $gte: weekStart, $lt: weekEnd },
+        }).lean()
+      : Promise.resolve([]),
     Workspace.findOne({ _id: groupWorkspaceId, tenantId }).select("schedule").lean(),
   ]);
 
   const schedule = Array.isArray(group?.schedule) ? group.schedule : [];
+  const groupIdStr = String(groupWorkspaceId);
 
   const dayLabels = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < WEEKDAY_ABBR.length; i++) {
     const d = new Date(weekStart);
     d.setDate(d.getDate() + i);
     dayLabels.push({
       date: d.toISOString(),
-      label: ["Mon", "Tue", "Wed", "Thu", "Fri"][i],
+      label: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i],
       key: d.toISOString().slice(0, 10),
       dayAbbr: WEEKDAY_ABBR[i],
     });
@@ -439,65 +526,123 @@ export async function getGroupWeeklyAttendance(tenantId, groupWorkspaceId, weekS
   const sessions = [];
   const sessionByKey = {};
 
-  for (const dl of dayLabels) {
-    const daySlots = schedule
-      .filter((slot) => slot.day === dl.dayAbbr)
-      .sort((a, b) => String(a.startTime ?? "").localeCompare(String(b.startTime ?? "")));
+  for (let scheduleIndex = 0; scheduleIndex < schedule.length; scheduleIndex++) {
+    const slot = schedule[scheduleIndex];
+    const dayAbbr = String(slot.day ?? "").trim();
+    const dl = dayLabels.find((d) => d.dayAbbr === dayAbbr);
+    if (!dl) continue;
 
-    for (const slot of daySlots) {
-      const course = String(slot.subject ?? slot.title ?? "Course").trim();
-      const startTime = String(slot.startTime ?? "08:00").slice(0, 5);
-      const key = `${dl.key}|${startTime}|${normalizeCourseName(course)}`;
-      if (sessionByKey[key]) continue;
-      const session = {
-        key,
-        dayKey: dl.key,
-        dayLabel: dl.label,
-        label: slot.endTime ? `${startTime}–${String(slot.endTime).slice(0, 5)}` : startTime,
-        course,
-        startTime,
-        endTime: slot.endTime ? String(slot.endTime).slice(0, 5) : undefined,
-      };
-      sessionByKey[key] = session;
-      sessions.push(session);
-    }
-  }
+    const course = String(slot.subject ?? slot.title ?? "Course").trim();
+    if (!course) continue;
 
-  function ensureSessionForRecord(dayKey, dayLabel, course, startTime) {
-    const courseNorm = normalizeCourseName(course);
-    const time = startTime ?? "--";
-    const key = `${dayKey}|${time}|${courseNorm}`;
-    if (sessionByKey[key]) return key;
+    const startTime = String(slot.startTime ?? "08:00").slice(0, 5);
+    const sessionId = buildSessionId(groupIdStr, slot, scheduleIndex, startTime);
+    if (sessionByKey[sessionId]) continue;
 
     const session = {
-      key,
+      key: sessionId,
+      sessionId,
+      dayKey: dl.key,
+      dayLabel: dl.label,
+      label: slot.endTime ? `${startTime}–${String(slot.endTime).slice(0, 5)}` : startTime,
+      course,
+      startTime,
+      endTime: slot.endTime ? String(slot.endTime).slice(0, 5) : undefined,
+      courseType: slot.courseType ?? "cours",
+    };
+    sessionByKey[sessionId] = session;
+    sessions.push(session);
+  }
+
+  sessions.sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+    return String(a.startTime ?? "").localeCompare(String(b.startTime ?? ""));
+  });
+
+  function ensureSessionForRecord(dayKey, dayLabel, record) {
+    const course = String(record.course ?? record.subject ?? "Course").trim();
+    const startTime = String(record.startTime ?? "").slice(0, 5) || undefined;
+    const sessionId = record.sessionId ? String(record.sessionId) : null;
+
+    if (sessionId && sessionByKey[sessionId]) return sessionId;
+
+    if (sessionId && !sessionByKey[sessionId]) {
+      const session = {
+        key: sessionId,
+        sessionId,
+        dayKey,
+        dayLabel,
+        label: startTime ?? course,
+        course,
+        startTime,
+        endTime: record.endTime ? String(record.endTime).slice(0, 5) : undefined,
+        fromRecord: true,
+      };
+      sessionByKey[sessionId] = session;
+      sessions.push(session);
+      sessions.sort((a, b) => {
+        if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+        return String(a.startTime ?? "").localeCompare(String(b.startTime ?? ""));
+      });
+      return sessionId;
+    }
+
+    const legacyKey = legacySessionKey(dayKey, startTime ?? "--", course);
+    if (sessionByKey[legacyKey]) return legacyKey;
+
+    const timed = sessions.find(
+      (s) =>
+        s.dayKey === dayKey &&
+        normalizeCourseName(s.course) === normalizeCourseName(course) &&
+        (!startTime || s.startTime === startTime),
+    );
+    if (timed) return timed.key;
+
+    const session = {
+      key: legacyKey,
+      sessionId: legacyKey,
       dayKey,
       dayLabel,
       label: startTime ?? course,
-      course: String(course).trim(),
-      startTime: startTime ?? undefined,
+      course,
+      startTime,
       fromRecord: true,
     };
-    sessionByKey[key] = session;
+    sessionByKey[legacyKey] = session;
     sessions.push(session);
     sessions.sort((a, b) => {
       if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
       return String(a.startTime ?? "").localeCompare(String(b.startTime ?? ""));
     });
-    return key;
+    return legacyKey;
   }
 
   function resolveSessionKey(record) {
     const dayKey = new Date(record.date).toISOString().slice(0, 10);
-    const courseNorm = normalizeCourseName(record.course);
     const dayLabel = dayLabels.find((d) => d.key === dayKey)?.label ?? dayKey;
 
-    const timed = sessions.find(
-      (s) => s.dayKey === dayKey && normalizeCourseName(s.course) === courseNorm
-    );
-    if (timed) return timed.key;
+    if (record.sessionId && sessionByKey[String(record.sessionId)]) {
+      return String(record.sessionId);
+    }
 
-    return ensureSessionForRecord(dayKey, dayLabel, record.course, null);
+    const startTime = String(record.startTime ?? "").slice(0, 5);
+    const courseNorm = normalizeCourseName(record.course);
+
+    if (startTime) {
+      const timed = sessions.find(
+        (s) =>
+          s.dayKey === dayKey &&
+          s.startTime === startTime &&
+          normalizeCourseName(s.course) === courseNorm,
+      );
+      if (timed) return timed.key;
+    }
+
+    if (record.sessionId) {
+      return ensureSessionForRecord(dayKey, dayLabel, record);
+    }
+
+    return ensureSessionForRecord(dayKey, dayLabel, record);
   }
 
   const byStudent = {};
@@ -516,18 +661,23 @@ export async function getGroupWeeklyAttendance(tenantId, groupWorkspaceId, weekS
     const sessionKey = resolveSessionKey(r);
     const cell = {
       status: r.status,
+      displayStatus: attendanceDisplayStatus(r.status),
       note: r.note ?? "",
       justified: r.status === "excused",
       course: r.course,
+      date: r.date,
+      sessionId: r.sessionId ?? null,
+      startTime: r.startTime ?? null,
+      endTime: r.endTime ?? null,
+      sessionTitle: r.sessionTitle ?? r.course,
     };
-    if (byStudent[sid].sessions[sessionKey] !== undefined) {
-      byStudent[sid].sessions[sessionKey] = cell;
-    }
-    const dayKey = new Date(r.date).toISOString().slice(0, 10);
-    if (byStudent[sid].days[dayKey] !== undefined) {
-      byStudent[sid].days[dayKey] = pickWorseStatus(byStudent[sid].days[dayKey], cell);
-    }
+    byStudent[sid].sessions[sessionKey] = cell;
   }
+
+  const rows = Object.values(byStudent).map((row) => ({
+    ...row,
+    summary: summarizeAttendanceCells(Object.values(row.sessions)),
+  }));
 
   return {
     weekStart: weekStart.toISOString(),
@@ -538,7 +688,8 @@ export async function getGroupWeeklyAttendance(tenantId, groupWorkspaceId, weekS
       sessions: sessions.filter((s) => s.dayKey === dl.key),
     })),
     sessions,
-    rows: Object.values(byStudent),
+    rows,
+    summary: summarizeAttendance(records),
   };
 }
 
@@ -605,6 +756,62 @@ export async function updateClassSchedule(tenantId, groupWorkspaceId, scheduleIn
   return group;
 }
 
+function toStoredScheduleSlot(slot) {
+  const normalized = normalizeScheduleInput([slot])[0];
+  return {
+    day: normalized.day,
+    startTime: normalized.startTime,
+    endTime: normalized.endTime,
+    subject: normalized.subject,
+    room: normalized.room,
+    professorName: normalized.professorName,
+    courseType: normalized.courseType,
+    title: normalized.title,
+    description: normalized.description,
+  };
+}
+
+/** Sessions from class timetables where this professor is assigned. */
+export async function deriveTeacherScheduleFromClasses(
+  tenantId,
+  anchorWorkspaceId,
+  teacherUserId,
+  teacherName,
+  teachingCourses = [],
+) {
+  const descendantIds = await getDescendantWorkspaceIds(anchorWorkspaceId, tenantId);
+  const oids = descendantIds.map((id) => new mongoose.Types.ObjectId(id));
+  const groups = await Workspace.find({
+    tenantId,
+    _id: { $in: oids },
+    type: { $in: [...GROUP_TYPES] },
+  })
+    .select("name schedule")
+    .lean();
+
+  const schedule = [];
+  for (const group of groups) {
+    const normalized = normalizeScheduleInput(group.schedule ?? []);
+    normalized.forEach((slot, sourceIndex) => {
+      if (!String(slot.subject ?? "").trim()) return;
+      if (!slotMatchesTeacherStrict(slot, teachingCourses, teacherName, teacherUserId)) return;
+      schedule.push({
+        ...slot,
+        groupId: String(group._id),
+        groupName: group.name,
+        sourceIndex,
+      });
+    });
+  }
+
+  schedule.sort((a, b) => {
+    const dayDiff = DAY_ORDER.indexOf(a.day) - DAY_ORDER.indexOf(b.day);
+    if (dayDiff !== 0) return dayDiff;
+    return (a.startTime ?? "").localeCompare(b.startTime ?? "");
+  });
+  return schedule;
+}
+
 /** Teacher access row used for department-built professor timetables. */
 export async function getTeacherScheduleAccess(tenantId, anchorWorkspaceId, teacherUserId) {
   const descendantIds = await getDescendantWorkspaceIds(anchorWorkspaceId, tenantId);
@@ -636,12 +843,21 @@ export async function getTeacherTimetableAdmin(tenantId, anchorWorkspaceId, teac
   if (!user || String(user.tenantId) !== String(tenantId)) return null;
 
   const access = await getTeacherScheduleAccess(tenantId, anchorWorkspaceId, teacherUserId);
+  const teachingCourses = access?.teachingCourses ?? [];
+  const schedule = await deriveTeacherScheduleFromClasses(
+    tenantId,
+    anchorWorkspaceId,
+    teacherUserId,
+    user.name ?? "Teacher",
+    teachingCourses,
+  );
 
   return {
     teacherId: String(teacherUserId),
     teacherName: user.name ?? "Teacher",
-    teachingCourses: access?.teachingCourses ?? [],
-    schedule: access?.teacherSchedule ?? [],
+    teachingCourses,
+    schedule,
+    derivedFromClasses: true,
     accessWorkspaceId: access ? String(access.workspaceId) : null,
   };
 }
@@ -651,44 +867,68 @@ export async function updateTeacherTimetableAdmin(
   anchorWorkspaceId,
   teacherUserId,
   scheduleInput,
-  { invitedBy, sector = "education" } = {}
+  { invitedBy, sector = "education" } = {},
 ) {
   const user = await User.findById(teacherUserId).select("name tenantId").lean();
   if (!user || String(user.tenantId) !== String(tenantId)) return null;
 
-  const schedule = normalizeScheduleInput(scheduleInput);
-  let access = await getTeacherScheduleAccess(tenantId, anchorWorkspaceId, teacherUserId);
+  const teacherName = user.name ?? "Teacher";
+  const access = await getTeacherScheduleAccess(tenantId, anchorWorkspaceId, teacherUserId);
+  const teachingCourses = access?.teachingCourses ?? [];
+  const incoming = Array.isArray(scheduleInput) ? scheduleInput : [];
 
-  if (!access) {
-    access = await UserWorkspaceAccess.findOneAndUpdate(
-      {
-        tenantId,
-        userId: teacherUserId,
-        workspaceId: anchorWorkspaceId,
-      },
-      {
-        $setOnInsert: { tenantId, invitedBy },
-        $set: {
-          workspaceRole: "teacher",
-          permissions: DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE.teacher ?? [],
-          dashboardVisibility: getSectorDashboardVisibility(sector, "teacher"),
-          responsibilities: getDefaultResponsibilities(sector, "teacher"),
-          teacherSchedule: schedule,
-        },
-      },
-      { upsert: true, new: true }
-    );
-  } else {
-    access.teacherSchedule = schedule;
-    await access.save();
+  const updatesByGroup = new Map();
+  for (const raw of incoming) {
+    const groupId = raw?.groupId ? String(raw.groupId) : "";
+    const sourceIndex = Number(raw?.sourceIndex);
+    if (!groupId || !Number.isInteger(sourceIndex) || sourceIndex < 0) continue;
+    if (!updatesByGroup.has(groupId)) updatesByGroup.set(groupId, []);
+    updatesByGroup.get(groupId).push({ sourceIndex, slot: raw });
   }
+
+  for (const [groupId, updates] of updatesByGroup) {
+    const group = await Workspace.findOne({
+      _id: groupId,
+      tenantId,
+      type: { $in: [...GROUP_TYPES] },
+    });
+    if (!group) continue;
+
+    const schedule = normalizeScheduleInput(group.schedule ?? []);
+    for (const { sourceIndex, slot } of updates) {
+      if (sourceIndex >= schedule.length) continue;
+      const existing = schedule[sourceIndex];
+      if (!slotMatchesTeacherStrict(existing, teachingCourses, teacherName, teacherUserId)) continue;
+      schedule[sourceIndex] = toStoredScheduleSlot({
+        ...existing,
+        day: slot.day ?? existing.day,
+        startTime: slot.startTime ?? existing.startTime,
+        endTime: slot.endTime ?? existing.endTime,
+        subject: slot.subject ?? existing.subject,
+        room: slot.room ?? existing.room,
+        courseType: slot.courseType ?? existing.courseType,
+        professorName: existing.professorName || teacherName,
+      });
+    }
+    group.schedule = schedule;
+    await group.save();
+  }
+
+  const schedule = await deriveTeacherScheduleFromClasses(
+    tenantId,
+    anchorWorkspaceId,
+    teacherUserId,
+    teacherName,
+    teachingCourses,
+  );
 
   return {
     teacherId: String(teacherUserId),
-    teacherName: user.name ?? "Teacher",
-    teachingCourses: access.teachingCourses ?? [],
-    schedule: access.teacherSchedule ?? [],
-    accessWorkspaceId: String(access.workspaceId),
+    teacherName,
+    teachingCourses,
+    schedule,
+    derivedFromClasses: true,
+    accessWorkspaceId: access ? String(access.workspaceId) : null,
   };
 }
 
@@ -757,13 +997,52 @@ export async function listPendingGradeValidations(tenantId, workspaceIds) {
     subject: g.subject,
     grade: g.grade,
     maxGrade: g.maxGrade,
+    coefficient: g.coefficient ?? 1,
     studentId: String(g.studentId),
     studentName: studentNames[String(g.studentId)] ?? "Student",
     workspaceId: String(g.workspaceId),
     className: wsNames[String(g.workspaceId)] ?? "—",
     validationStatus: g.validationStatus,
     submittedForValidationAt: g.submittedForValidationAt,
-    teacherComment: g.teacherComment,
+    teacherComment: g.comment,
+  }));
+}
+
+/** All grades in department scope for Excel export. */
+export async function listGradesForExcelExport(tenantId, workspaceIds) {
+  const tenantOid = new mongoose.Types.ObjectId(tenantId);
+  const wsOids = workspaceIds.map((id) => new mongoose.Types.ObjectId(id));
+  const grades = await EducationGrade.find({
+    tenantId: tenantOid,
+    workspaceId: { $in: wsOids },
+  })
+    .sort({ updatedAt: -1 })
+    .limit(5000)
+    .lean();
+
+  const studentIds = [...new Set(grades.map((g) => String(g.studentId)))];
+  const students = studentIds.length
+    ? await User.find({ _id: { $in: studentIds } }).select("name email").lean()
+    : [];
+  const studentById = Object.fromEntries(students.map((s) => [String(s._id), s]));
+
+  const wsDocs = await Workspace.find({ _id: { $in: wsOids } }).select("name type").lean();
+  const wsNames = Object.fromEntries(wsDocs.map((w) => [String(w._id), w.name]));
+
+  return grades.map((g) => ({
+    id: String(g._id),
+    title: g.title,
+    subject: g.subject,
+    grade: g.grade,
+    maxGrade: g.maxGrade,
+    coefficient: g.coefficient ?? 1,
+    comment: g.comment ?? "",
+    studentId: String(g.studentId),
+    studentEmail: studentById[String(g.studentId)]?.email ?? "",
+    studentName: studentById[String(g.studentId)]?.name ?? "Student",
+    workspaceId: String(g.workspaceId),
+    className: wsNames[String(g.workspaceId)] ?? "—",
+    validationStatus: g.validationStatus ?? "draft",
   }));
 }
 

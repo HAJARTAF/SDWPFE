@@ -12,7 +12,6 @@ const PASSWORD = "Demo12345!";
 
 const SECTOR_ACCOUNTS = [
   { sector: "education", email: "demo.education@sdw.test", hubPath: "/hub", prefix: "admin" },
-  { sector: "design", email: "demo.design@sdw.test", hubPath: "/projects", prefix: "design" },
   { sector: "startup", email: "demo.startup@sdw.test", hubPath: "/hub", prefix: "startup" },
   { sector: "hr", email: "demo.hr@sdw.test", hubPath: "/hub", prefix: "hr" },
   { sector: "custom", email: "demo.custom@sdw.test", hubPath: "/hub", prefix: "custom" },

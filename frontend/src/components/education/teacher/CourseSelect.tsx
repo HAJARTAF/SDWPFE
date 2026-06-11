@@ -9,7 +9,7 @@ type Props = {
   allowFreeText?: boolean;
 };
 
-/** Dropdown of the teacher's assigned courses; free text only when allowed (e.g. dept head). */
+/** Dropdown of the teacher's assigned courses; free text when allowed (e.g. dept head). */
 export function CourseSelect({
   courses,
   value,
@@ -18,7 +18,28 @@ export function CourseSelect({
   className,
   allowFreeText = false,
 }: Props) {
-  if (courses.length <= 1 && !allowFreeText) {
+  if (allowFreeText) {
+    const suggestions = [...new Set([...courses, value].filter(Boolean))];
+    return (
+      <>
+        <Input
+          className={className}
+          list="teacher-course-list"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          disabled={disabled}
+          placeholder="Course name"
+        />
+        <datalist id="teacher-course-list">
+          {suggestions.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+      </>
+    );
+  }
+
+  if (courses.length <= 1) {
     const only = courses[0] ?? value;
     return (
       <Input
@@ -27,19 +48,6 @@ export function CourseSelect({
         readOnly
         disabled={disabled}
         title="Your assigned course"
-      />
-    );
-  }
-
-  if (allowFreeText) {
-    return (
-      <Input
-        className={className}
-        list="teacher-course-list"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        placeholder="Course"
       />
     );
   }

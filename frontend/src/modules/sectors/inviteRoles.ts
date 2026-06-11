@@ -1,4 +1,5 @@
 import type { Tenant, WorkspaceRole, WorkspaceType } from "@/lib/api";
+import { normalizeSectorId } from "./registry";
 
 export type TenantSector = Tenant["sector"];
 
@@ -25,7 +26,7 @@ export function getInviteRoleOptions(
   sector: TenantSector,
   workspaceType: WorkspaceType | undefined,
 ): InviteRoleOption[] {
-  const normalizedSector = sector === "design" ? "custom" : sector;
+  const normalizedSector = normalizeSectorId(sector);
   switch (normalizedSector) {
     case "education": {
       if (isEducationCohortType(workspaceType)) {
@@ -74,8 +75,9 @@ export function getInviteRoleOptions(
         },
         {
           value: "viewer",
-          label: "Viewer",
-          description: "Read-only progress and files.",
+          label: "Client",
+          description:
+            "Read-only project progress, roadmap, KPIs, and reports. Clients do not count toward the 4-member team limit.",
         },
       ];
     case "hr":
@@ -89,8 +91,7 @@ export function getInviteRoleOptions(
         {
           value: "member",
           label: "Employee",
-          description:
-            "Self-service — attendance, salary, leave requests, documents, and profile.",
+          description: "Self-service — attendance, salary, leave requests, documents, and profile.",
         },
       ];
     case "custom":

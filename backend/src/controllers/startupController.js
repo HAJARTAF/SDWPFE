@@ -21,6 +21,7 @@ export const updateProject = withStartup(async (req) => {
   const project = await startupService.updateProject(req);
   return { project };
 });
+export const deleteProject = withStartup((req) => startupService.deleteProject(req));
 export const listSprints = withStartup(async (req) => ({
   sprints: await startupService.listSprints(req),
 }));
@@ -126,10 +127,24 @@ export const markNotificationsRead = withStartup((req) => startupService.markNot
 export const listActivity = withStartup(async (req) => ({
   activity: await startupService.listActivity(req),
 }));
-export const getAnalytics = withStartup(async (req) => ({
-  analytics: await startupService.getAnalytics(req),
-}));
 export const generateInvestorReport = withStartup((req) => startupService.generateInvestorReport(req));
+export const generateProjectReport = withStartup((req) => startupService.generateProjectReport(req));
+export const listTeams = withStartup(async (req) => ({
+  teams: await startupService.listTeams(req),
+}));
+export const createTeam = withStartup(async (req) => {
+  const team = await startupService.createTeam(req);
+  return { team };
+});
+export const updateTeam = withStartup(async (req) => {
+  const team = await startupService.updateTeam(req);
+  return { team };
+});
+export const deleteTeam = withStartup((req) => startupService.deleteTeam(req));
+export const assignProjectToTeam = withStartup((req) => startupService.assignProjectToTeam(req));
+export const ensureProjectConversation = withStartup((req) =>
+  startupService.ensureProjectConversation(req),
+);
 export const listPresence = withStartup(async (req) => ({
   presence: await startupService.listPresence(req),
 }));

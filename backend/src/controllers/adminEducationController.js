@@ -16,6 +16,8 @@ import { getDefaultResponsibilities } from "../utils/responsibilities.js";
 import { DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE } from "../utils/permissions.js";
 import { WORKSPACE_ROLES } from "../utils/permissions.js";
 import { Tenant } from "../models/Tenant.js";
+import { parseExamCoefficient } from "../utils/educationHelpers.js";
+import { buildGradesExcelBuffer, parseGradesExcelBuffer } from "../utils/gradeExcel.js";
 import {
   getDescendantWorkspaceIds,
   buildHierarchy,
@@ -31,6 +33,7 @@ import {
   updateTeacherTimetableAdmin,
   transferStudentBetweenClasses,
   listPendingGradeValidations,
+  listGradesForExcelExport,
   resolveStudentClassEnrollment,
   resolveStudentUserInTenant,
   isStudentInSchoolScope,
@@ -486,19 +489,25 @@ export async function listAdminTeachers(req, res) {
       )
     : rows;
 
-  const wsDocs = await Workspace.find({ _id: { $in: workspaceIds } }).select("name").lean();
-  const wsName = Object.fromEntries(wsDocs.map((w) => [String(w._id), w.name]));
+  const wsDocs = await Workspace.find({ _id: { $in: workspaceIds } }).select("name type").lean();
+  const wsById = Object.fromEntries(wsDocs.map((w) => [String(w._id), w]));
+  const isClassGroup = (id) => {
+    const t = wsById[String(id)]?.type;
+    return t === "group" || t === "class";
+  };
 
   const groupsByUser = {};
   const workspaceIdsByUser = {};
   for (const r of filtered) {
-    const key = r.userId;
-    const gName = wsName[r.workspaceId] ?? "—";
+    const key = String(r.userId);
+    const rowWorkspaceId = String(r.workspaceId);
+    if (!isClassGroup(rowWorkspaceId)) continue;
+    const gName = wsById[rowWorkspaceId]?.name ?? "—";
     if (!groupsByUser[key]) groupsByUser[key] = [];
     if (!groupsByUser[key].includes(gName)) groupsByUser[key].push(gName);
     if (!workspaceIdsByUser[key]) workspaceIdsByUser[key] = [];
-    if (!workspaceIdsByUser[key].includes(r.workspaceId)) {
-      workspaceIdsByUser[key].push(r.workspaceId);
+    if (!workspaceIdsByUser[key].includes(rowWorkspaceId)) {
+      workspaceIdsByUser[key].push(rowWorkspaceId);
     }
   }
 
@@ -506,14 +515,18 @@ export async function listAdminTeachers(req, res) {
   const teachers = [];
   let rowIndex = 0;
   for (const r of filtered) {
-    if (seen.has(r.userId)) continue;
-    seen.add(r.userId);
-    const assignedGroups = groupsByUser[r.userId] ?? [wsName[r.workspaceId] ?? "—"];
+    const key = String(r.userId);
+    const rowWorkspaceId = String(r.workspaceId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const assignedGroups = groupsByUser[key] ?? [];
     teachers.push({
       ...r,
-      workspaceId: workspaceIdsByUser[r.userId]?.[0] ?? r.workspaceId,
-      workspaceIds: workspaceIdsByUser[r.userId] ?? [r.workspaceId],
+      userId: key,
+      workspaceId: workspaceIdsByUser[key]?.[0] ?? rowWorkspaceId,
+      workspaceIds: workspaceIdsByUser[key] ?? [],
       assignedGroups,
+      assignedGroupIds: workspaceIdsByUser[key] ?? [],
       status: rowIndex % 4 === 0 ? "away" : "online",
       workload: assignedGroups.length,
       teachingCourses: r.teachingCourses,
@@ -981,6 +994,23 @@ export async function updateGroup(req, res) {
   return res.json({ group: group.toJSON() });
 }
 
+/** DELETE /admin/groups/:groupId — archive a class/group (soft delete) */
+export async function deleteGroup(req, res) {
+  assertStructureAdmin(req);
+  const group = await Workspace.findOne({
+    _id: req.params.groupId,
+    tenantId: req.user.tenantId,
+    type: { $in: ["group", "class"] },
+    archivedAt: null,
+  });
+  if (!group) throw ApiError.notFound("Group not found");
+
+  group.archivedAt = new Date();
+  await group.save();
+
+  return res.json({ ok: true, group: group.toJSON() });
+}
+
 /** POST /admin/students/transfer */
 export async function transferStudent(req, res) {
   assertDeptHead(req);
@@ -1017,6 +1047,270 @@ export async function listPendingGrades(req, res) {
   const workspaceIds = await resolveScopeWorkspaceIds(req);
   const grades = await listPendingGradeValidations(req.user.tenantId, workspaceIds);
   return res.json({ grades });
+}
+
+function normalizeClassKey(name) {
+  return String(name ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+async function buildGradeImportContext(tenantId, workspaceIds) {
+  const tenantOid = new mongoose.Types.ObjectId(tenantId);
+  const wsOids = workspaceIds.map((id) => new mongoose.Types.ObjectId(id));
+
+  const wsDocs = await Workspace.find({
+    _id: { $in: wsOids },
+    type: { $in: ["group", "class"] },
+  })
+    .select("name")
+    .lean();
+  const classByName = new Map();
+  for (const w of wsDocs) {
+    classByName.set(normalizeClassKey(w.name), { id: String(w._id), name: w.name });
+  }
+
+  const studentAccesses = await UserWorkspaceAccess.find({
+    tenantId: tenantOid,
+    workspaceId: { $in: wsOids },
+    workspaceRole: "student",
+  })
+    .select("userId workspaceId")
+    .lean();
+
+  const studentIds = [...new Set(studentAccesses.map((a) => String(a.userId)))];
+  const users = studentIds.length
+    ? await User.find({ _id: { $in: studentIds }, tenantId: tenantOid }).select("name email").lean()
+    : [];
+  const userById = Object.fromEntries(users.map((u) => [String(u._id), u]));
+  const userByEmail = new Map(
+    users.map((u) => [String(u.email ?? "").trim().toLowerCase(), u]),
+  );
+
+  const studentsByClass = new Map();
+  for (const access of studentAccesses) {
+    const classId = String(access.workspaceId);
+    const userId = String(access.userId);
+    if (!studentsByClass.has(classId)) studentsByClass.set(classId, new Set());
+    studentsByClass.get(classId).add(userId);
+  }
+
+  return { classByName, userById, userByEmail, studentsByClass, wsOids };
+}
+
+function resolveImportedGradeRow(raw, ctx) {
+  const errors = [];
+  const { classByName, userByEmail, userById, studentsByClass } = ctx;
+
+  const className = raw.className?.trim();
+  const classEntry = className ? classByName.get(normalizeClassKey(className)) : null;
+  if (!classEntry) {
+    errors.push(className ? `Class "${className}" not found` : "Class is required");
+  }
+
+  let student = null;
+  if (raw.studentEmail) {
+    student = userByEmail.get(raw.studentEmail) ?? null;
+    if (!student) errors.push(`Student email "${raw.studentEmail}" not found`);
+  } else if (raw.studentName) {
+    const targetName = normalizeClassKey(raw.studentName);
+    const candidates = Object.values(userById).filter(
+      (u) => normalizeClassKey(u.name) === targetName,
+    );
+    if (candidates.length === 1) student = candidates[0];
+    else if (candidates.length > 1) errors.push(`Multiple students named "${raw.studentName}"`);
+    else errors.push(`Student "${raw.studentName}" not found`);
+  } else {
+    errors.push("Student email or name is required");
+  }
+
+  if (student && classEntry) {
+    const inClass = studentsByClass.get(classEntry.id)?.has(String(student._id));
+    if (!inClass) {
+      errors.push(`Student is not enrolled in class "${classEntry.name}"`);
+    }
+  }
+
+  const title = raw.title?.trim();
+  const subject = raw.subject?.trim();
+  if (!title) errors.push("Exam title is required");
+  if (!subject) errors.push("Subject is required");
+
+  const gradeVal = raw.gradeRaw === "" ? NaN : Number(raw.gradeRaw);
+  const maxGradeVal = raw.maxGradeRaw === "" ? 20 : Number(raw.maxGradeRaw);
+  if (!Number.isFinite(gradeVal)) errors.push("Grade must be a number");
+  if (!Number.isFinite(maxGradeVal) || maxGradeVal < 1) {
+    errors.push("Max grade must be at least 1");
+  }
+  if (Number.isFinite(gradeVal) && Number.isFinite(maxGradeVal) && gradeVal > maxGradeVal) {
+    errors.push("Grade cannot exceed max grade");
+  }
+
+  let coefficient = 1;
+  try {
+    coefficient = parseExamCoefficient(raw.coefficientRaw, { required: false });
+  } catch (err) {
+    errors.push(err.message);
+  }
+
+  return {
+    rowNumber: raw.rowNumber,
+    gradeId: raw.gradeId || undefined,
+    studentEmail: student?.email ?? raw.studentEmail ?? "",
+    studentName: student?.name ?? raw.studentName ?? "",
+    studentId: student ? String(student._id) : undefined,
+    className: classEntry?.name ?? className ?? "",
+    workspaceId: classEntry?.id,
+    subject: subject ?? "",
+    title: title ?? "",
+    grade: Number.isFinite(gradeVal) ? gradeVal : 0,
+    maxGrade: Number.isFinite(maxGradeVal) ? maxGradeVal : 20,
+    coefficient,
+    comment: raw.comment ?? "",
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+/** GET /admin/grades/export — download grades as Excel */
+export async function exportAdminGradesExcel(req, res) {
+  assertDeptHead(req);
+  const workspaceIds = await resolveScopeWorkspaceIds(req);
+  const rows = await listGradesForExcelExport(req.user.tenantId, workspaceIds);
+  const buffer = buildGradesExcelBuffer(rows);
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader(
+    "Content-Type",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  );
+  res.setHeader("Content-Disposition", `attachment; filename="grades-${stamp}.xlsx"`);
+  return res.send(buffer);
+}
+
+/** POST /admin/grades/import/preview — parse uploaded Excel and return preview rows */
+export async function previewImportAdminGrades(req, res) {
+  assertDeptHead(req);
+  if (!req.file?.buffer?.length) {
+    throw ApiError.badRequest("Excel file is required (field name: file)");
+  }
+
+  const workspaceIds = await resolveScopeWorkspaceIds(req);
+  const ctx = await buildGradeImportContext(req.user.tenantId, workspaceIds);
+  const rawRows = parseGradesExcelBuffer(req.file.buffer);
+  if (!rawRows.length) {
+    throw ApiError.badRequest("No grade rows found in the spreadsheet");
+  }
+
+  const rows = rawRows.map((raw) => resolveImportedGradeRow(raw, ctx));
+  const validCount = rows.filter((r) => r.valid).length;
+
+  return res.json({
+    rows,
+    summary: {
+      total: rows.length,
+      valid: validCount,
+      invalid: rows.length - validCount,
+    },
+  });
+}
+
+/** POST /admin/grades/import/apply — save valid imported rows as pending validation */
+export async function applyImportAdminGrades(req, res) {
+  assertDeptHead(req);
+  const inputRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!inputRows.length) throw ApiError.badRequest("rows array is required");
+
+  const workspaceIds = await resolveScopeWorkspaceIds(req);
+  const scopeSet = new Set(workspaceIds.map(String));
+  const ctx = await buildGradeImportContext(req.user.tenantId, workspaceIds);
+  const teacherName = req.user.name ?? "Administration";
+
+  let saved = 0;
+  const skipped = [];
+  const results = [];
+
+  for (const input of inputRows) {
+    const resolved = resolveImportedGradeRow(
+      {
+        rowNumber: input.rowNumber ?? 0,
+        gradeId: input.gradeId ?? "",
+        studentEmail: input.studentEmail ?? "",
+        studentName: input.studentName ?? "",
+        className: input.className ?? "",
+        subject: input.subject ?? "",
+        title: input.title ?? "",
+        gradeRaw: input.grade != null ? String(input.grade) : "",
+        maxGradeRaw: input.maxGrade != null ? String(input.maxGrade) : "",
+        coefficientRaw: input.coefficient != null ? String(input.coefficient) : "",
+        comment: input.comment ?? "",
+      },
+      ctx,
+    );
+
+    if (!resolved.valid) {
+      skipped.push({ rowNumber: resolved.rowNumber, errors: resolved.errors });
+      continue;
+    }
+
+    const setFields = {
+      workspaceId: resolved.workspaceId,
+      studentId: resolved.studentId,
+      subject: resolved.subject,
+      title: resolved.title,
+      kind: "exam",
+      grade: resolved.grade,
+      maxGrade: resolved.maxGrade,
+      coefficient: resolved.coefficient,
+      comment: resolved.comment,
+      teacherName,
+      term: "semester2",
+      publishedAt: null,
+      visibleToStudent: false,
+      validationStatus: "pending",
+      submittedForValidationAt: new Date(),
+    };
+
+    let doc;
+    if (resolved.gradeId && mongoose.isValidObjectId(resolved.gradeId)) {
+      doc = await EducationGrade.findOneAndUpdate(
+        {
+          _id: resolved.gradeId,
+          tenantId: req.user.tenantId,
+          workspaceId: { $in: workspaceIds },
+        },
+        { $set: setFields },
+        { new: true },
+      );
+      if (!doc) {
+        skipped.push({ rowNumber: resolved.rowNumber, errors: ["Grade ID not found in this department"] });
+        continue;
+      }
+    } else {
+      doc = await EducationGrade.findOneAndUpdate(
+        {
+          tenantId: req.user.tenantId,
+          workspaceId: resolved.workspaceId,
+          studentId: resolved.studentId,
+          title: resolved.title,
+          subject: resolved.subject,
+        },
+        { $set: setFields },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      );
+    }
+
+    if (!scopeSet.has(String(doc.workspaceId))) {
+      skipped.push({ rowNumber: resolved.rowNumber, errors: ["Grade outside department scope"] });
+      continue;
+    }
+
+    saved += 1;
+    results.push({ id: String(doc._id), rowNumber: resolved.rowNumber });
+  }
+
+  return res.json({ saved, skipped, results });
 }
 
 /** GET /admin/attendance */
@@ -1265,44 +1559,106 @@ export async function createAdminCalendarEvent(req, res) {
   return res.status(201).json(event);
 }
 
-/** PATCH /admin/members — update role, courses, or move to another group workspace */
+/** PATCH /admin/members — update role, courses, or assigned class/group workspaces */
 export async function updateAdminMember(req, res) {
   assertDeptHead(req);
   const { userId, workspaceId, workspaceRole, teachingCourses } = req.body;
-  if (!userId || !workspaceId) throw ApiError.badRequest("userId and workspaceId are required");
+  if (!userId) throw ApiError.badRequest("userId is required");
 
-  const access = await UserWorkspaceAccess.findOne({
+  const targetWorkspaceIds = parseEducationGroupIds({
+    groupIds: req.body.workspaceIds ?? req.body.groupIds ?? (workspaceId ? [workspaceId] : []),
+  });
+  if (targetWorkspaceIds === null) {
+    throw ApiError.badRequest("Invalid class/group id in workspaceIds");
+  }
+  if (!targetWorkspaceIds.length) {
+    throw ApiError.badRequest("At least one class/group is required");
+  }
+
+  const user = await User.findOne({
+    _id: userId,
+    tenantId: req.user.tenantId,
+  });
+  if (!user) throw ApiError.notFound("User not found");
+
+  const nextRole = workspaceRole ?? "teacher";
+  if (!EDUCATION_MEMBER_ROLES.has(nextRole)) {
+    throw ApiError.badRequest("workspaceRole must be student, teacher, or manager (department head)");
+  }
+  if (nextRole !== "teacher" && targetWorkspaceIds.length > 1) {
+    throw ApiError.badRequest("Only teachers can be assigned to multiple classes at once");
+  }
+
+  const groups = await Workspace.find({
+    _id: { $in: targetWorkspaceIds },
+    tenantId: req.user.tenantId,
+    type: { $in: ["group", "class"] },
+  });
+  if (groups.length !== targetWorkspaceIds.length) {
+    throw ApiError.notFound("One or more classes / groups were not found");
+  }
+  const groupById = Object.fromEntries(groups.map((g) => [String(g._id), g]));
+
+  const scopeIds = await resolveScopeWorkspaceIds(req);
+  // Include every education membership in scope so we can replace legacy dept/grade
+  // assignments and support first-time class assignment without a prior record.
+  const currentAccesses = await UserWorkspaceAccess.find({
     tenantId: req.user.tenantId,
     userId,
-    workspaceId,
+    workspaceId: { $in: scopeIds },
+    workspaceRole: { $in: [...EDUCATION_MEMBER_ROLES] },
   });
-  if (!access) throw ApiError.notFound("Membership not found");
 
-  if (workspaceRole) {
-    if (!EDUCATION_MEMBER_ROLES.has(workspaceRole)) {
-      throw ApiError.badRequest("workspaceRole must be student, teacher, or manager (department head)");
-    }
-    access.workspaceRole = workspaceRole;
-    const tenant = await Tenant.findById(req.user.tenantId).select("sector");
-    if (tenant?.sector) {
-      access.dashboardVisibility = getSectorDashboardVisibility(tenant.sector, workspaceRole);
-      access.responsibilities = getDefaultResponsibilities(tenant.sector, workspaceRole);
+  const targetSet = new Set(targetWorkspaceIds.map(String));
+  const tenant = await Tenant.findById(req.user.tenantId).select("sector");
+  const sector = tenant?.sector ?? "education";
+  const removedWorkspaceIds = [];
+
+  for (const access of currentAccesses) {
+    const currentId = String(access.workspaceId);
+    if (!targetSet.has(currentId)) {
+      await UserWorkspaceAccess.deleteOne({ _id: access._id });
+      await Conversation.updateOne(
+        { workspaceId: access.workspaceId, type: "workspace" },
+        { $pull: { participants: user._id } }
+      );
+      removedWorkspaceIds.push(currentId);
     }
   }
-  if (teachingCourses !== undefined) access.teachingCourses = teachingCourses;
-  await access.save();
+
+  const accesses = [];
+  for (const id of targetWorkspaceIds) {
+    const access = await assignUserToEducationGroup({
+      tenantId: req.user.tenantId,
+      sector,
+      group: groupById[String(id)],
+      user,
+      workspaceRole: nextRole,
+      teachingCourses,
+      invitedBy: req.user._id,
+      notifyTitle: "Class assignment updated",
+      notifyBody: `Your department assignment was updated for ${groupById[String(id)].name}.`,
+    });
+    accesses.push(access);
+  }
 
   await notifyUserInWorkspace({
     tenantId: req.user.tenantId,
-    workspaceId: access.workspaceId,
-    userId: access.userId,
+    workspaceId: targetWorkspaceIds[0],
+    userId,
     type: "message",
     title: "Profile updated",
-    body: "Your role or courses were updated by the department.",
+    body: "Your role, courses, or class/group assignments were updated by the department.",
     linkView: "overview",
   });
 
-  return res.json({ access: access.toJSON() });
+  return res.json({
+    access: accesses[0]?.toJSON(),
+    accesses: accesses.map((a) => a.toJSON()),
+    assignedWorkspaceIds: targetWorkspaceIds,
+    assignedGroups: targetWorkspaceIds.map((id) => groupById[String(id)].name),
+    removedWorkspaceIds,
+  });
 }
 
 /** DELETE /admin/members — remove user from a group/workspace */
@@ -1383,7 +1739,12 @@ export async function getExamsGrouped(req, res) {
     result.push({
       groupId: g.id,
       groupName: g.name,
-      exams: exams.map((e) => ({ ...e, id: String(e._id) })),
+      exams: exams.map((e) => ({
+        ...e,
+        id: String(e._id),
+        workspaceId: String(e.workspaceId),
+        teacherUserId: e.teacherUserId ? String(e.teacherUserId) : undefined,
+      })),
     });
   }
   return res.json({ groups: result });
@@ -1401,10 +1762,17 @@ export async function createAdminExam(req, res) {
     durationMinutes,
     room,
     maxGrade,
+    coefficient,
     teacherUserId,
   } = req.body;
   if (!title || !subject || !scheduledAt) {
     throw ApiError.badRequest("title, subject, scheduledAt required");
+  }
+  let parsedCoefficient;
+  try {
+    parsedCoefficient = parseExamCoefficient(coefficient);
+  } catch (err) {
+    throw ApiError.badRequest(err.message);
   }
   const wsId = groupId || req.workspace._id;
 
@@ -1447,6 +1815,7 @@ export async function createAdminExam(req, res) {
     durationMinutes: durationMinutes ?? 120,
     room,
     maxGrade: maxGrade ?? 20,
+    coefficient: parsedCoefficient,
     status: "upcoming",
   });
 
@@ -1469,6 +1838,174 @@ export async function createAdminExam(req, res) {
   });
 
   return res.status(201).json({ exam });
+}
+
+/** PATCH /admin/exams/:examId — department head updates exam details */
+export async function patchAdminExam(req, res) {
+  assertDeptHead(req);
+  const body = req.body ?? {};
+  const {
+    title,
+    subject,
+    examType,
+    scheduledAt,
+    durationMinutes,
+    room,
+    maxGrade,
+    coefficient,
+    teacherUserId,
+    groupId,
+  } = body;
+
+  const workspaceIds = await resolveScopeWorkspaceIds(req);
+  const scopeSet = new Set(workspaceIds.map(String));
+  const exam = await ClassExam.findOne({
+    _id: req.params.examId,
+    tenantId: req.user.tenantId,
+    workspaceId: { $in: workspaceIds },
+  });
+  if (!exam) throw ApiError.notFound("Exam not found");
+
+  const oldWorkspaceId = String(exam.workspaceId);
+  let touched = false;
+
+  if (title !== undefined) {
+    const next = String(title).trim();
+    if (!next) throw ApiError.badRequest("title cannot be empty");
+    exam.title = next;
+    touched = true;
+  }
+  if (subject !== undefined) {
+    const next = String(subject).trim();
+    if (!next) throw ApiError.badRequest("subject cannot be empty");
+    exam.subject = next;
+    touched = true;
+  }
+  if (examType !== undefined) {
+    const allowed = new Set(["midterm", "final", "quiz", "oral", "practical"]);
+    if (!allowed.has(examType)) throw ApiError.badRequest("Invalid examType");
+    exam.examType = examType;
+    touched = true;
+  }
+  if (scheduledAt !== undefined) {
+    const when = new Date(scheduledAt);
+    if (Number.isNaN(when.getTime())) throw ApiError.badRequest("Invalid scheduledAt");
+    exam.scheduledAt = when;
+    touched = true;
+  }
+  if (durationMinutes !== undefined) {
+    const mins = Number(durationMinutes);
+    if (!Number.isFinite(mins) || mins < 1) {
+      throw ApiError.badRequest("durationMinutes must be a positive number");
+    }
+    exam.durationMinutes = mins;
+    touched = true;
+  }
+  if (room !== undefined) {
+    exam.room = String(room).trim().slice(0, 80);
+    touched = true;
+  }
+  if (maxGrade !== undefined) {
+    const max = Number(maxGrade);
+    if (!Number.isFinite(max) || max < 1) {
+      throw ApiError.badRequest("maxGrade must be at least 1");
+    }
+    exam.maxGrade = max;
+    touched = true;
+  }
+  if (coefficient !== undefined) {
+    try {
+      exam.coefficient = parseExamCoefficient(coefficient);
+    } catch (err) {
+      throw ApiError.badRequest(err.message);
+    }
+    touched = true;
+  }
+  if (teacherUserId !== undefined) {
+    if (!teacherUserId) {
+      exam.teacherUserId = req.user._id;
+      exam.teacherName = req.user.name ?? "";
+    } else {
+      if (!mongoose.isValidObjectId(teacherUserId)) {
+        throw ApiError.badRequest("Invalid teacherUserId");
+      }
+      const wsForTeacher = groupId ? String(groupId) : String(exam.workspaceId);
+      const access = await UserWorkspaceAccess.findOne({
+        tenantId: req.user.tenantId,
+        workspaceId: wsForTeacher,
+        userId: teacherUserId,
+        workspaceRole: "teacher",
+      })
+        .select("userId")
+        .lean();
+      if (!access) {
+        throw ApiError.badRequest("Selected teacher is not assigned to this class/group");
+      }
+      const t = await User.findById(teacherUserId).select("name").lean();
+      exam.teacherUserId = teacherUserId;
+      exam.teacherName = t?.name ?? "";
+    }
+    touched = true;
+  }
+  if (groupId !== undefined) {
+    const nextGroupId = String(groupId);
+    if (!mongoose.isValidObjectId(nextGroupId)) {
+      throw ApiError.badRequest("Invalid groupId");
+    }
+    if (!scopeSet.has(nextGroupId)) {
+      throw ApiError.badRequest("Selected class/group is outside this department");
+    }
+    const group = await Workspace.findOne({
+      _id: nextGroupId,
+      tenantId: req.user.tenantId,
+      type: { $in: ["group", "class"] },
+    });
+    if (!group) throw ApiError.notFound("Class/group not found");
+    exam.workspaceId = group._id;
+    touched = true;
+  }
+
+  if (!touched) throw ApiError.badRequest("No fields to update");
+
+  await exam.save();
+
+  const gradeSet = {};
+  if (title !== undefined) gradeSet.title = exam.title;
+  if (subject !== undefined) gradeSet.subject = exam.subject;
+  if (maxGrade !== undefined) gradeSet.maxGrade = exam.maxGrade;
+  if (coefficient !== undefined) gradeSet.coefficient = exam.coefficient;
+  if (groupId !== undefined) gradeSet.workspaceId = exam.workspaceId;
+  if (Object.keys(gradeSet).length) {
+    await EducationGrade.updateMany(
+      { tenantId: exam.tenantId, classExamId: exam._id },
+      { $set: gradeSet },
+    );
+  }
+
+  const { fanOutClassExamToStudents, removeFanOutClassExam } = await import(
+    "../services/studentEducationService.js"
+  );
+  if (String(exam.workspaceId) !== oldWorkspaceId) {
+    await removeFanOutClassExam(req.user.tenantId, oldWorkspaceId, exam._id);
+  }
+  await fanOutClassExamToStudents({
+    tenantId: exam.tenantId,
+    workspaceId: exam.workspaceId,
+    classExam: exam,
+    teacherName: exam.teacherName,
+  });
+
+  await notifyWorkspaceRoleMembers({
+    tenantId: req.user.tenantId,
+    workspaceId: exam.workspaceId,
+    roles: ["student", "teacher"],
+    type: "exam",
+    title: `Exam updated: ${exam.title}`,
+    body: `${exam.subject} · ${exam.scheduledAt.toLocaleString()}`,
+    linkView: "exams",
+  });
+
+  return res.json({ exam: { ...exam.toObject(), id: String(exam._id) } });
 }
 
 /** DELETE /admin/exams/:examId */
@@ -1596,6 +2133,12 @@ export async function validateAdminGrade(req, res) {
   if (!grade) throw ApiError.notFound("Grade not found");
 
   if (action === "approve") {
+    if (grade.classExamId) {
+      const exam = await ClassExam.findById(grade.classExamId).select("coefficient").lean();
+      if (exam?.coefficient != null) {
+        grade.coefficient = exam.coefficient;
+      }
+    }
     grade.validationStatus = "approved";
     grade.visibleToStudent = true;
     grade.publishedAt = new Date();

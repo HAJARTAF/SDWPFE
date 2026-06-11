@@ -3,7 +3,7 @@ import type { WorkspaceContext } from "@/lib/workspaceAccess";
 import type { WorkspaceRole } from "@/lib/api";
 import { getHrPersona, getHrSidebarForRole } from "@/modules/hr/hrRoles";
 import { useHrHub } from "@/modules/hr/useHrHub";
-import { HrLoading, HrEmpty } from "@/modules/hr/hrShared";
+import { HrLoading, HrEmpty, HrPageHeader } from "@/modules/hr/hrShared";
 import { SectorPlaceholder } from "@/components/dashboard/SectorPlaceholder";
 import { HrOverview } from "./hr-manager/HrOverview";
 import { HrEmployees } from "./hr-manager/HrEmployees";
@@ -14,7 +14,6 @@ import { HrRecruitment } from "./hr-manager/HrRecruitment";
 import { HrDocuments } from "./hr-manager/HrDocuments";
 import { HrEvaluations } from "./hr-manager/HrEvaluations";
 import { HrRequests } from "./hr-manager/HrRequests";
-import { HrAnalytics } from "./hr-manager/HrAnalytics";
 import { HrMeetings } from "./hr-manager/HrMeetings";
 import { EmployeeHome } from "./employee/EmployeeHome";
 import { EmployeeAttendance } from "./employee/EmployeeAttendance";
@@ -24,11 +23,8 @@ import { EmployeeDocuments } from "./employee/EmployeeDocuments";
 import { EmployeeTasks } from "./employee/EmployeeTasks";
 import { EmployeeProfile } from "./employee/EmployeeProfile";
 import { EmployeeRequests } from "./employee/EmployeeRequests";
-import { Panel } from "@/components/dashboard/widgets";
 import { Button } from "@/components/ui/button";
-import { useCallback, useEffect, useState } from "react";
-import { api, type HrNotification } from "@/lib/api";
-import { HrPageHeader } from "@/modules/hr/hrShared";
+import { HrNotificationsPanel } from "./HrNotificationsPanel";
 
 function resolveRole(
   workspaceContext: WorkspaceContext | undefined,
@@ -59,54 +55,9 @@ const HR_MANAGER_ONLY_VIEWS = new Set([
   "team",
   "recruitment",
   "evaluations",
-  "analytics",
   "meetings",
   "calendar",
 ]);
-
-function HrNotificationsPanel({
-  workspaceId,
-  initial,
-}: {
-  workspaceId: string;
-  initial: HrNotification[];
-}) {
-  const [items, setItems] = useState(initial);
-
-  async function markRead() {
-    await api.hr.markNotificationsRead(
-      workspaceId,
-      items.filter((n) => !n.readAt).map((n) => n.id),
-    );
-    const { notifications } = await api.hr.listNotifications(workspaceId);
-    setItems(notifications);
-  }
-
-  return (
-    <div className="space-y-6">
-      <HrPageHeader title="Notifications" />
-      {items.length > 0 ? (
-        <Button variant="outline" size="sm" onClick={markRead}>
-          Mark all read
-        </Button>
-      ) : null}
-      <Panel title="Inbox">
-        {items.length === 0 ? (
-          <HrEmpty message="No notifications." />
-        ) : (
-          <ul className="space-y-2 text-sm">
-            {items.map((n) => (
-              <li key={n.id} className="rounded border border-border p-2">
-                <p className="font-medium">{n.title}</p>
-                {n.body ? <p className="text-muted-foreground">{n.body}</p> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
-    </div>
-  );
-}
 
 function HrSettingsPanel() {
   return (
@@ -202,8 +153,6 @@ export function HRSection({
       case "meetings":
       case "calendar":
         return <HrMeetings workspaceId={workspaceId} />;
-      case "analytics":
-        return <HrAnalytics workspaceId={workspaceId} />;
       case "settings":
         return <HrSettingsPanel />;
       default:

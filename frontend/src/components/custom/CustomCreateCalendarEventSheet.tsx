@@ -150,7 +150,9 @@ export function CustomCreateCalendarEventSheet({
       queryClient.invalidateQueries({ queryKey: ["custom-hub", workspaceId] });
     },
     onError: (err) => {
-      toast.error(err instanceof ApiClientError ? err.message : (err as Error).message || "Save failed");
+      toast.error(
+        err instanceof ApiClientError ? err.message : (err as Error).message || "Save failed",
+      );
     },
   });
 
@@ -183,7 +185,7 @@ export function CustomCreateCalendarEventSheet({
                 id="cal-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Design review with client"
+                placeholder="e.g. Review with client"
                 maxLength={200}
                 autoFocus
                 required
@@ -217,12 +219,20 @@ export function CustomCreateCalendarEventSheet({
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label>Start date</Label>
-                <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                <Input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
               </div>
               {!allDay ? (
                 <div className="space-y-1">
                   <Label>Start time</Label>
-                  <Input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+                  <Input
+                    type="time"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                  />
                 </div>
               ) : null}
             </div>
@@ -304,7 +314,10 @@ export function CustomCreateCalendarEventSheet({
 
             <div className="space-y-1">
               <Label>Project (optional)</Label>
-              <Select value={projectId || "__none"} onValueChange={(v) => setProjectId(v === "__none" ? "" : v)}>
+              <Select
+                value={projectId || "__none"}
+                onValueChange={(v) => setProjectId(v === "__none" ? "" : v)}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Workspace-wide" />
                 </SelectTrigger>

@@ -2,7 +2,31 @@
  * Central access envelope: role + permissions + responsibilities + visibility + messaging scope.
  */
 import { ROLES } from "../utils/roles.js";
-import { PERMISSIONS } from "../utils/permissions.js";
+import {
+  PERMISSIONS,
+  DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE,
+  WORKSPACE_ROLES,
+} from "../utils/permissions.js";
+
+const ROADMAP_PERMISSIONS = [
+  PERMISSIONS.ROADMAP_READ,
+  PERMISSIONS.ROADMAP_CONTRIBUTE,
+  PERMISSIONS.ROADMAP_WRITE,
+  PERMISSIONS.ROADMAP_MANAGE,
+];
+
+/** Backfill roadmap perms for memberships created before the Roadmap module shipped. */
+function mergeRoadmapPermissions(stored, workspaceRole) {
+  const list = [...(stored ?? [])];
+  if (list.includes("*")) return list;
+  const role = workspaceRole ?? WORKSPACE_ROLES.MEMBER;
+  const roleDefaults = DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE[role] ?? [];
+  const set = new Set(list);
+  for (const perm of ROADMAP_PERMISSIONS) {
+    if (roleDefaults.includes(perm)) set.add(perm);
+  }
+  return [...set];
+}
 import {
   getSectorDashboardVisibility,
   getSectorRoleLabel,
@@ -33,8 +57,10 @@ export function buildWorkspaceAccessEnvelope({
   const permissions = isImplicit
     ? ["*"]
     : workspaceAccess?.permissions?.length
-      ? workspaceAccess.permissions
-      : [];
+      ? mergeRoadmapPermissions(workspaceAccess.permissions, workspaceRole)
+      : DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE[workspaceRole] ??
+        DEFAULT_PERMISSIONS_BY_WORKSPACE_ROLE[WORKSPACE_ROLES.MEMBER] ??
+        [];
 
   const responsibilities = isImplicit
     ? getDefaultResponsibilities(sector, "owner")
@@ -46,13 +72,15 @@ export function buildWorkspaceAccessEnvelope({
     ? ["*"]
     : workspaceAccess?.dashboardVisibility;
   if (!isImplicit) {
-    dashboardVisibility = normalizeDashboardVisibility(
-      sector,
-      workspaceRole,
-      dashboardVisibility?.length
-        ? dashboardVisibility
-        : getSectorDashboardVisibility(sector, workspaceRole)
-    );
+    const canonical = getSectorDashboardVisibility(sector, workspaceRole);
+    const base = dashboardVisibility?.length ? dashboardVisibility : canonical;
+    const mergedVis = new Set(normalizeDashboardVisibility(sector, workspaceRole, base));
+    if (!mergedVis.has("*") && !canonical.includes("*")) {
+      for (const key of canonical) {
+        if (key !== "*") mergedVis.add(key);
+      }
+    }
+    dashboardVisibility = [...mergedVis];
   }
 
   const messagingChannels = getAllowedMessagingChannels(sector, workspaceRole);
@@ -82,6 +110,14 @@ export function buildWorkspaceAccessEnvelope({
       messagesSend: has(PERMISSIONS.MESSAGES_SEND) || isImplicit,
       analyticsView: has(PERMISSIONS.ANALYTICS_VIEW) || isImplicit,
       gradesManage: has(PERMISSIONS.GRADES_MANAGE) || isImplicit,
+      roadmapRead: has(PERMISSIONS.ROADMAP_READ) || isImplicit,
+      roadmapWrite:
+        has(PERMISSIONS.ROADMAP_WRITE) || has(PERMISSIONS.ROADMAP_MANAGE) || isImplicit,
+      roadmapContribute:
+        has(PERMISSIONS.ROADMAP_CONTRIBUTE) ||
+        has(PERMISSIONS.ROADMAP_WRITE) ||
+        has(PERMISSIONS.ROADMAP_MANAGE) ||
+        isImplicit,
     },
     scope: {
       tenantId: String(tenant?._id ?? workspace?.tenantId ?? ""),

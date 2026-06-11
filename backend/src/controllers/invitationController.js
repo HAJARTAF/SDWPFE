@@ -134,6 +134,15 @@ export async function createInvitation(req, res) {
     }
   }
 
+  if (tenantSector === "startup") {
+    const { assertStartupMemberCapacity } = await import("../utils/startupWorkspaceLimits.js");
+    for (const wa of workspaceAccess) {
+      await assertStartupMemberCapacity(wa.workspaceId, {
+        newRole: wa.workspaceRole || WORKSPACE_ROLES.MEMBER,
+      });
+    }
+  }
+
   // If a pending invitation already exists for this email, recycle it
   // (avoids the partial-unique-index 11000 error and gives a fresh token).
   await Invitation.deleteOne({

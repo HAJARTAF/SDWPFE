@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { UserPlus } from "lucide-react";
-import { api, ApiClientError, type HrEmployee, type WorkspaceRole } from "@/lib/api";
+import {
+  api,
+  ApiClientError,
+  type HrDepartment,
+  type HrEmployee,
+  type WorkspaceRole,
+} from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { WorkspaceContext } from "@/lib/workspaceAccess";
 import { getInviteRoleOptions } from "@/modules/sectors/inviteRoles";
@@ -17,9 +23,43 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { notify } from "@/lib/feedback";
 import { toast } from "sonner";
 
 const CURRENCIES = ["USD", "EUR", "MAD", "GBP"] as const;
+
+const EMPLOYEE_STATUSES = [
+  { value: "active", label: "Active" },
+  { value: "on_leave", label: "On leave" },
+  { value: "suspended", label: "Suspended" },
+  { value: "terminated", label: "Terminated" },
+] as const;
+
+type EditDraft = {
+  fullName: string;
+  email: string;
+  position: string;
+  status: string;
+  departmentId: string;
+  baseSalary: string;
+  monthlyBonus: string;
+  monthlyDeductions: string;
+  currency: string;
+};
+
+function editDraftFromEmployee(emp: HrEmployee): EditDraft {
+  return {
+    fullName: emp.fullName ?? "",
+    email: emp.email ?? "",
+    position: emp.position ?? "",
+    status: emp.status ?? "active",
+    departmentId: emp.departmentId ?? "",
+    baseSalary: String(emp.baseSalary ?? 0),
+    monthlyBonus: String(emp.monthlyBonus ?? 0),
+    monthlyDeductions: String(emp.monthlyDeductions ?? 0),
+    currency: emp.currency ?? "MAD",
+  };
+}
 
 export function HrEmployees({
   workspaceId,
@@ -57,13 +97,19 @@ export function HrEmployees({
   const [inviteAcceptUrl, setInviteAcceptUrl] = useState<string | null>(null);
   const [inviteEmailSent, setInviteEmailSent] = useState<boolean | null>(null);
 
+  const [departments, setDepartments] = useState<HrDepartment[]>([]);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState<HrEmployee | null>(null);
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+
   const canManageEmployees = Boolean(
     workspaceId &&
-      user &&
-      (user.role === "Admin" ||
-        user.role === "SuperAdmin" ||
-        workspaceContext?.access.capabilities.inviteMembers ||
-        workspaceContext?.access.workspaceRole === "hr_manager"),
+    user &&
+    (user.role === "Admin" ||
+      user.role === "SuperAdmin" ||
+      workspaceContext?.access.capabilities.inviteMembers ||
+      workspaceContext?.access.workspaceRole === "manager"),
   );
 
   const roleOptions = useMemo(
@@ -82,11 +128,13 @@ export function HrEmployees({
     setLoading(true);
     setLoadError(null);
     try {
-      const [{ employees: rows }, { members: m }] = await Promise.all([
+      const [{ employees: rows }, { members: m }, { departments: depts }] = await Promise.all([
         api.hr.listEmployees(workspaceId),
         api.workspaces.listMembers(workspaceId),
+        api.hr.listDepartments(workspaceId),
       ]);
       setEmployees(rows);
+      setDepartments(depts);
       const existing = new Set(rows.map((e) => e.userId));
       setMembers(
         m
@@ -105,6 +153,61 @@ export function HrEmployees({
       setLoading(false);
     }
   }, [workspaceId]);
+
+  function openEdit(emp: HrEmployee) {
+    setEditingEmployee(emp);
+    setEditDraft(editDraftFromEmployee(emp));
+    setEditOpen(true);
+  }
+
+  function closeEdit() {
+    setEditOpen(false);
+    setEditingEmployee(null);
+    setEditDraft(null);
+  }
+
+  async function saveEdit() {
+    if (!editingEmployee || !editDraft) return;
+    setEditSubmitting(true);
+    try {
+      await api.hr.updateEmployee(workspaceId, editingEmployee.id, {
+        fullName: editDraft.fullName.trim(),
+        email: editDraft.email.trim(),
+        position: editDraft.position.trim(),
+        status: editDraft.status,
+        departmentId: editDraft.departmentId || null,
+        baseSalary: Number(editDraft.baseSalary) || 0,
+        monthlyBonus: Number(editDraft.monthlyBonus) || 0,
+        monthlyDeductions: Number(editDraft.monthlyDeductions) || 0,
+        currency: editDraft.currency.trim() || "MAD",
+      });
+      notify.success("Employee updated");
+      closeEdit();
+      await load();
+    } catch (e) {
+      notify.error(e instanceof ApiClientError ? e.message : "Could not update employee");
+    } finally {
+      setEditSubmitting(false);
+    }
+  }
+
+  async function archiveEmployee(employeeId: string, name: string) {
+    if (
+      !window.confirm(
+        `Remove ${name} from the active list?\n\nPayroll links are cleared and history is archived (not permanently deleted).`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.hr.deleteEmployee(workspaceId, employeeId);
+      notify.success("Employee removed and archived");
+      if (editingEmployee?.id === employeeId) closeEdit();
+      await load();
+    } catch (e) {
+      notify.error(e instanceof ApiClientError ? e.message : "Could not remove employee");
+    }
+  }
 
   useEffect(() => {
     load();
@@ -283,7 +386,11 @@ export function HrEmployees({
               onChange={(e) => setFullName(e.target.value)}
               required
             />
-            <Input placeholder="Position" value={position} onChange={(e) => setPosition(e.target.value)} />
+            <Input
+              placeholder="Position"
+              value={position}
+              onChange={(e) => setPosition(e.target.value)}
+            />
             <Input
               placeholder="Base salary"
               type="number"
@@ -450,7 +557,8 @@ export function HrEmployees({
                   minLength={8}
                 />
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Share this password with the employee securely. They sign in on the login page with their email.
+                  Share this password with the employee securely. They sign in on the login page
+                  with their email.
                 </p>
               </div>
               <div>
@@ -479,7 +587,8 @@ export function HrEmployees({
                   disabled={addSubmitting}
                   className="rounded border-input"
                 />
-                Also email an invitation link (optional — account is already created with the password above)
+                Also email an invitation link (optional — account is already created with the
+                password above)
               </label>
               {addError ? <p className="text-sm text-destructive">{addError}</p> : null}
               {inviteAcceptUrl ? (
@@ -528,12 +637,190 @@ export function HrEmployees({
             </div>
           ) : (
             <div className="mt-6 space-y-4 text-sm text-muted-foreground">
-              <p>Ask a tenant admin to grant HR manager access, or add employees from workspace home.</p>
+              <p>
+                Ask a tenant admin to grant HR manager access, or add employees from workspace home.
+              </p>
               <Button asChild variant="outline" className="w-full">
                 <Link to="/app">Open workspace home</Link>
               </Button>
             </div>
           )}
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={editOpen} onOpenChange={(open) => !open && closeEdit()}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>Edit employee</SheetTitle>
+            <SheetDescription>
+              Update profile, department, status, and salary. Changes sync to payroll and
+              notifications.
+            </SheetDescription>
+          </SheetHeader>
+          {editDraft && editingEmployee ? (
+            <div className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="hr-edit-name" className="text-sm font-medium">
+                  Full name
+                </label>
+                <Input
+                  id="hr-edit-name"
+                  value={editDraft.fullName}
+                  onChange={(e) => setEditDraft({ ...editDraft, fullName: e.target.value })}
+                  className="mt-1"
+                  disabled={editSubmitting}
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-edit-email" className="text-sm font-medium">
+                  Email
+                </label>
+                <Input
+                  id="hr-edit-email"
+                  type="email"
+                  value={editDraft.email}
+                  onChange={(e) => setEditDraft({ ...editDraft, email: e.target.value })}
+                  className="mt-1"
+                  disabled={editSubmitting}
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-edit-position" className="text-sm font-medium">
+                  Position
+                </label>
+                <Input
+                  id="hr-edit-position"
+                  value={editDraft.position}
+                  onChange={(e) => setEditDraft({ ...editDraft, position: e.target.value })}
+                  className="mt-1"
+                  disabled={editSubmitting}
+                />
+              </div>
+              <div>
+                <label htmlFor="hr-edit-status" className="text-sm font-medium">
+                  Status
+                </label>
+                <select
+                  id="hr-edit-status"
+                  value={editDraft.status}
+                  onChange={(e) => setEditDraft({ ...editDraft, status: e.target.value })}
+                  disabled={editSubmitting}
+                  className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  {EMPLOYEE_STATUSES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="hr-edit-dept" className="text-sm font-medium">
+                  Department
+                </label>
+                <select
+                  id="hr-edit-dept"
+                  value={editDraft.departmentId}
+                  onChange={(e) => setEditDraft({ ...editDraft, departmentId: e.target.value })}
+                  disabled={editSubmitting}
+                  className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  <option value="">No department</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="hr-edit-salary" className="text-sm font-medium">
+                    Base salary
+                  </label>
+                  <Input
+                    id="hr-edit-salary"
+                    type="number"
+                    min={0}
+                    value={editDraft.baseSalary}
+                    onChange={(e) => setEditDraft({ ...editDraft, baseSalary: e.target.value })}
+                    className="mt-1"
+                    disabled={editSubmitting}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hr-edit-currency" className="text-sm font-medium">
+                    Currency
+                  </label>
+                  <select
+                    id="hr-edit-currency"
+                    value={editDraft.currency}
+                    onChange={(e) => setEditDraft({ ...editDraft, currency: e.target.value })}
+                    disabled={editSubmitting}
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  >
+                    {CURRENCIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="hr-edit-bonus" className="text-sm font-medium">
+                    Monthly bonus
+                  </label>
+                  <Input
+                    id="hr-edit-bonus"
+                    type="number"
+                    min={0}
+                    value={editDraft.monthlyBonus}
+                    onChange={(e) => setEditDraft({ ...editDraft, monthlyBonus: e.target.value })}
+                    className="mt-1"
+                    disabled={editSubmitting}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hr-edit-deductions" className="text-sm font-medium">
+                    Monthly deductions
+                  </label>
+                  <Input
+                    id="hr-edit-deductions"
+                    type="number"
+                    min={0}
+                    value={editDraft.monthlyDeductions}
+                    onChange={(e) =>
+                      setEditDraft({ ...editDraft, monthlyDeductions: e.target.value })
+                    }
+                    className="mt-1"
+                    disabled={editSubmitting}
+                  />
+                </div>
+              </div>
+              <SheetFooter className="flex-col gap-2 px-0 sm:flex-col sm:space-x-0">
+                <Button
+                  type="button"
+                  className="w-full"
+                  style={{ background: "var(--sector-primary)", color: "var(--sector-primary-fg)" }}
+                  disabled={editSubmitting || !editDraft.fullName.trim()}
+                  onClick={() => void saveEdit()}
+                >
+                  {editSubmitting ? "Saving…" : "Save changes"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full text-destructive hover:text-destructive"
+                  disabled={editSubmitting}
+                  onClick={() => void archiveEmployee(editingEmployee.id, editingEmployee.fullName)}
+                >
+                  Remove employee
+                </Button>
+              </SheetFooter>
+            </div>
+          ) : null}
         </SheetContent>
       </Sheet>
 
@@ -551,6 +838,7 @@ export function HrEmployees({
                   <th className="pb-2 pr-4">Salary</th>
                   <th className="pb-2 pr-4">Primes</th>
                   <th className="pb-2">Cuts</th>
+                  <th className="pb-2">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -566,16 +854,39 @@ export function HrEmployees({
                       })}
                     </td>
                     <td className="py-2 pr-4 tabular-nums text-emerald-700 dark:text-emerald-400">
-                      +{(e.monthlyBonus ?? 0).toLocaleString(undefined, {
+                      +
+                      {(e.monthlyBonus ?? 0).toLocaleString(undefined, {
                         style: "currency",
                         currency: e.currency ?? "USD",
                       })}
                     </td>
                     <td className="py-2 tabular-nums text-amber-700 dark:text-amber-400">
-                      −{(e.monthlyDeductions ?? 0).toLocaleString(undefined, {
+                      −
+                      {(e.monthlyDeductions ?? 0).toLocaleString(undefined, {
                         style: "currency",
                         currency: e.currency ?? "USD",
                       })}
+                    </td>
+                    <td className="py-2">
+                      <div className="flex flex-wrap gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openEdit(e)}
+                        >
+                          Edit
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="text-destructive"
+                          onClick={() => archiveEmployee(e.id, e.fullName)}
+                        >
+                          Remove
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}

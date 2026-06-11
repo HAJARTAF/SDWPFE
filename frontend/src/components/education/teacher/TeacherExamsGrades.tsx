@@ -7,8 +7,7 @@ import { Input } from "@/components/ui/input";
 import { useTeacherEducation } from "@/modules/education/teacher/useTeacherEducation";
 import type { TeacherClassExam, TeacherExamGradeRow } from "@/modules/education/teacher/types";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
-import { ApiClientError } from "@/lib/api";
+import { notify } from "@/lib/feedback";
 
 export function TeacherExamsGrades({ workspaceId }: { workspaceId?: string }) {
   const { hub, isLoading, isOffline, upsertExamGrades } = useTeacherEducation(workspaceId);
@@ -45,26 +44,22 @@ export function TeacherExamsGrades({ workspaceId }: { workspaceId?: string }) {
         comment: v.comment,
       }));
     if (!entries.length) {
-      toast.error("Enter at least one grade before submitting.");
+      notify.warning("Enter at least one grade before submitting.", { id: "grades-validation" });
       return;
     }
     const invalid = entries.filter((e) => Number.isNaN(e.grade));
     if (invalid.length) {
-      toast.error("Each grade must be a valid number.");
+      notify.warning("Each grade must be a valid number.", { id: "grades-validation" });
       return;
     }
     setSaving(true);
     try {
       await upsertExamGrades(selected.id, entries, true);
-      toast.success(`Submitted ${entries.length} grade(s) for administration validation.`);
+      notify.success(`Submitted ${entries.length} grade(s) for administration validation.`, {
+        id: "grades-submit",
+      });
     } catch (err) {
-      const msg =
-        err instanceof ApiClientError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : "Could not submit grades.";
-      toast.error(msg);
+      notify.apiError(err, "Could not submit grades.", { id: "grades-submit-error" });
     } finally {
       setSaving(false);
     }

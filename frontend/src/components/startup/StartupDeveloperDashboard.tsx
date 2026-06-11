@@ -30,10 +30,9 @@ export function StartupDeveloperDashboard({
         description="Projects your product manager assigned to you, with tasks, specs, and delivery context."
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <StartupStatCard label="Assigned projects" value={hub.stats.projectCount} />
         <StartupStatCard label="My open tasks" value={hub.tasksDue.length} />
-        <StartupStatCard label="Active sprints" value={hub.stats.activeSprintCount} />
         <StartupStatCard
           label="Open bugs"
           value={hub.stats.openBugCount}
@@ -57,9 +56,7 @@ export function StartupDeveloperDashboard({
                     {p.productManager ? (
                       <p className="mt-1 text-xs text-muted-foreground">
                         Product manager:{" "}
-                        <span className="font-medium text-foreground">
-                          {p.productManager.name}
-                        </span>
+                        <span className="font-medium text-foreground">{p.productManager.name}</span>
                         {p.productManager.email ? ` · ${p.productManager.email}` : ""}
                       </p>
                     ) : null}
@@ -92,14 +89,6 @@ export function StartupDeveloperDashboard({
                     onClick={() => linkToView("specs", p.id)}
                   >
                     Specs
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => linkToView("sprints", p.id)}
-                  >
-                    Sprint board
                   </Button>
                 </div>
               </li>
@@ -149,9 +138,7 @@ export function StartupDeveloperDashboard({
               {hub.roadmap.slice(0, 6).map((r) => (
                 <li key={r.id} className="text-sm">
                   <span className="font-medium">{r.milestone}</span>
-                  <span className="ml-2 text-xs text-muted-foreground">
-                    {r.progress ?? 0}%
-                  </span>
+                  <span className="ml-2 text-xs text-muted-foreground">{r.progress ?? 0}%</span>
                 </li>
               ))}
             </ul>

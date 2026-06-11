@@ -65,7 +65,7 @@ export function ParentAttendance({ workspaceId }: { workspaceId?: string }) {
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
                   <th className="pb-2 pr-4">Date</th>
-                  <th className="pb-2 pr-4">Course</th>
+                  <th className="pb-2 pr-4">Session</th>
                   <th className="pb-2 pr-4">Status</th>
                   <th className="pb-2">Notes</th>
                 </tr>
@@ -74,7 +74,15 @@ export function ParentAttendance({ workspaceId }: { workspaceId?: string }) {
                 {records.map((r, i) => (
                   <tr key={r.id ?? i} className="border-b border-border/50">
                     <td className="py-2.5 pr-4">{format(new Date(r.date), "MMM d, yyyy")}</td>
-                    <td className="py-2.5 pr-4">{r.course}</td>
+                    <td className="py-2.5 pr-4">
+                      {r.sessionTitle ?? r.course}
+                      {r.startTime ? (
+                        <span className="ml-1 text-xs text-muted-foreground">
+                          ({r.startTime}
+                          {r.endTime ? `–${r.endTime}` : ""})
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="py-2.5 pr-4">
                       <Badge variant={r.status === "absent" ? "destructive" : "secondary"}>
                         {STATUS_LABEL[r.status] ?? r.status}

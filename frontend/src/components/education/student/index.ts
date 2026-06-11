@@ -8,6 +8,7 @@ export { StudentExams } from "./StudentExams";
 export { StudentGrades } from "./StudentGrades";
 export { StudentAttendance } from "./StudentAttendance";
 export { StudentDocuments } from "./StudentDocuments";
+export { StudentMessages } from "./StudentMessages";
 export { StudentNotifications } from "./StudentNotifications";
 export { StudentNotificationsDropdown } from "./StudentNotificationsDropdown";
 export { StudentFamily } from "./StudentFamily";

@@ -1,0 +1,16 @@
+{
+  "name": "sdw-rapport-tools",
+  "private": true,
+  "type": "module",
+  "description": "Generate RAPPORT_SDW.docx from Markdown",
+  "scripts": {
+    "sync:rapport": "node sync_rapport.mjs",
+    "build:docx": "node generate_docx.mjs",
+    "build:pdf": "cd latex && xelatex -interaction=nonstopmode -halt-on-error RAPPORT_SDW.tex && xelatex -interaction=nonstopmode -halt-on-error RAPPORT_SDW.tex",
+    "build:overleaf": "node latex/generate_overleaf.mjs"
+  },
+  "dependencies": {
+    "html-to-docx": "^1.8.0",
+    "marked": "^15.0.0"
+  }
+}

@@ -23,6 +23,9 @@ import {
   upsertAttendance,
   listAnnouncements,
   createAnnouncement,
+  updateAnnouncement,
+  archiveAnnouncement,
+  deleteAnnouncement,
   listTeacherDocuments,
   uploadTeacherDocument,
   getAttendanceRoster,
@@ -58,6 +61,9 @@ router.get("/attendance", asyncHandler(getTeacherAttendance));
 router.post("/attendance", asyncHandler(upsertAttendance));
 router.get("/announcements", asyncHandler(listAnnouncements));
 router.post("/announcements", asyncHandler(createAnnouncement));
+router.patch("/announcements/:announcementId", asyncHandler(updateAnnouncement));
+router.patch("/announcements/:announcementId/archive", asyncHandler(archiveAnnouncement));
+router.delete("/announcements/:announcementId", asyncHandler(deleteAnnouncement));
 router.get("/documents", asyncHandler(listTeacherDocuments));
 router.post("/documents", asyncHandler(uploadTeacherDocument));
 router.get("/attendance/roster", asyncHandler(getAttendanceRoster));

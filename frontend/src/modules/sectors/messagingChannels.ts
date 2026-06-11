@@ -1,13 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import {
-  MessageSquare,
-  Users,
-  Briefcase,
-  Palette,
-  Wallet,
-  UserPlus,
-  Hammer,
-} from "lucide-react";
+import { MessageSquare, Users, Briefcase, UserPlus, Hammer } from "lucide-react";
 import type { SectorId } from "./types";
 
 /** Stable key stored on Conversation.channelKind in the API. */
@@ -24,10 +16,6 @@ export type ChannelKind =
   | "dm_teacher_parent"
   | "dm_student_parent"
   | "dm_teacher_student"
-  | "architect_team"
-  | "architect_client"
-  | "client"
-  | "creative"
   | "recruitment"
   | "product"
   | "investors";
@@ -49,56 +37,17 @@ const GENERAL: MessagingChannelDef = {
 };
 
 const BY_SECTOR: Record<SectorId, MessagingChannelDef[]> = {
-  design: [
-    GENERAL,
-    {
-      channelKind: "creative",
-      label: "Creative project",
-      description: "Briefs, mockups, and client deliverables",
-      icon: Palette,
-    },
-    {
-      channelKind: "client",
-      label: "Client account",
-      description: "Client feedback and approvals",
-      icon: Briefcase,
-    },
-    {
-      channelKind: "team",
-      label: "Internal studio",
-      description: "Creative team — internal only",
-      icon: Users,
-    },
-  ],
   education: [
     GENERAL,
     {
       channelKind: "class",
-      label: "Class / Cohort",
-      description: "Class announcements and coordination",
+      label: "Class group chat",
+      description: "Group chat with teachers and students in your cohort",
       icon: Users,
     },
   ],
   startup: [
     GENERAL,
-    {
-      channelKind: "team",
-      label: "Internal team",
-      description: "Founders and collaborators",
-      icon: Users,
-    },
-    {
-      channelKind: "product",
-      label: "Product",
-      description: "Roadmap, specs, and releases",
-      icon: Hammer,
-    },
-    {
-      channelKind: "investors",
-      label: "Investors",
-      description: "Investor updates and questions",
-      icon: Wallet,
-    },
   ],
   custom: [
     GENERAL,

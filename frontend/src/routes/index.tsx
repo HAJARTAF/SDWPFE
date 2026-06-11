@@ -9,7 +9,7 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Multi-tenant SaaS workspace adapted to your sector. Education, Design, Startup, or Custom — your dashboard, your way.",
+          "Multi-tenant SaaS workspace adapted to your sector. Education, HR, Startup, or Custom — your dashboard, your way.",
       },
       { property: "og:title", content: "SDW — Smart Digital Workspace" },
       {
